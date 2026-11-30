@@ -403,10 +403,18 @@ export function createAuth(
     } catch (error) { next(error); }
   });
 
-  async function handleStart(message: TelegramMessage): Promise<void> {
+  async function handlePrivateMessage(message: TelegramMessage): Promise<void> {
     const telegramUser = message.from;
     if (!telegramUser || !Number.isSafeInteger(telegramUser.id) || telegramUser.id <= 0 || telegramUser.is_bot
       || message.chat.type !== 'private' || message.chat.id !== telegramUser.id) return;
+    const ping = /^\/ping(?:@([A-Za-z0-9_]+))?$/i.exec(message.text?.trim() ?? '');
+    if (ping) {
+      if (ping[1] && ping[1].toLowerCase() !== currentBotUsername()?.toLowerCase()) return;
+      // A diagnostic reply to a closed chat must not hold up other users' updates.
+      await telegram('sendMessage', { chat_id: telegramUser.id, text: `Работаю · API Клана отвечает · ${formatTime(now())}` })
+        .catch(() => console.warn('Telegram ping reply could not be delivered.'));
+      return;
+    }
     const match = message.text?.match(/^\/start(?:@[A-Za-z0-9_]+)?\s+([a-f0-9]{48})\s*$/);
     if (!match) return;
     const requestId = match[1]!;
@@ -516,7 +524,7 @@ export function createAuth(
   }
 
   async function handleTelegramUpdate(update: TelegramUpdate): Promise<void> {
-    if (update.message) await handleStart(update.message);
+    if (update.message) await handlePrivateMessage(update.message);
     if (update.callback_query) await handleCallback(update.callback_query);
   }
 

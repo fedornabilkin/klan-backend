@@ -8,6 +8,27 @@ import type { User } from './shared/contracts.js';
 const user: User = { id: 'telegram-member', name: 'Участник', role: 'member', bio: '', initials: 'У', color: '#f97316', location: { city: '', country: '', lat: 0, lng: 0 }, tags: [], facts: [], interests: [], achievements: [], stats: { events: 0, challenges: 0, books: 0 }, joinedAt: '2026-11-11T00:00:00.000Z' };
 const base: Config = { demo: false, production: false, port: 0, origin: 'http://localhost', botInternalSecret: 'security-test-secret-'.repeat(2), telegramGroups: ['-1001', '-1002'], adminTelegramIds: [], sessionTtlMs: 3600000, membershipTtlMs: 15000, telegramGroupLevels: { '-1002': 'moderator' } };
 
+test('ping responds through the bot channel only in the sender’s private chat and opens no session', async () => {
+  const repo = new MemoryRepository();
+  const calls: {method:string; payload:object}[] = [];
+  const auth = createAuth(repo, base, undefined, {
+    botUsername: () => 'Klan_test_bot', now: () => Date.UTC(2026,10,30,17,19,12),
+    telegramRequest: async <T>(method:string, payload:object) => { calls.push({method,payload}); return {ok:true} as T; },
+  });
+  const send = (text:string, type = 'private', chatId = 17, isBot = false) => auth.handleTelegramUpdate({
+    update_id:1, message:{from:{id:17, first_name:'Тест', is_bot:isBot}, chat:{id:chatId,type}, text},
+  });
+  for (const text of ['/ping','/ping@klan_TEST_bot']) await send(text);
+  await send('/ping@other_bot'); await send('/ping now'); await send('/ping','supergroup',-22);
+  await send('/ping','private',18); await send('/ping','private',17,true);
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    assert.equal(call.method,'sendMessage');
+    assert.deepEqual(call.payload,{ chat_id:17, text:'Работаю · API Клана отвечает · 30.11.2026, 20:19:12 МСК' });
+  }
+  assert.equal(repo.revision,0);
+});
+
 test('Existing session is downgraded when elevated group is left and revoked when all memberships end', async () => {
   let clock = Date.parse('2026-11-11T12:00:00Z');
   const memberships = new Set(['-1001', '-1002']);

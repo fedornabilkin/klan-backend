@@ -111,9 +111,12 @@ for (const requireMembership of [false, true]) {
           methods.push(command.method);
           const result = command.method === 'getChatMember' ? { ok: true, result: { status: 'member' } }
             : command.method === 'sendMessage' ? { ok: true, result: { message_id: 55 } } : { ok: true };
-          if (command.method === 'sendMessage') {
+          if (command.method === 'sendMessage' && command.payload.reply_markup) {
             assert.match(command.payload.text, /Код подтверждения: \d{6}/);
             assert.deepEqual(command.payload.reply_markup.inline_keyboard[0].map((button: {text: string}) => button.text), ['Авторизоваться', 'Отклонить']);
+          } else if (command.method === 'sendMessage') {
+            assert.equal(command.payload.chat_id, update.message.chat.id);
+            assert.match(command.payload.text, /^Работаю · API Клана отвечает · .+ МСК$/);
           }
           assert.equal((await service('command-result', { botId: identity.id, id: command.id, response: result })).status, 204);
         }
@@ -125,6 +128,11 @@ for (const requireMembership of [false, true]) {
     try {
       for (let index = 0; index < 30 && (await authConfig()).botUsername === null; index++) await delay(10);
       assert.equal((await authConfig()).botUsername, identity.username);
+      const ping = { update_id: update.update_id + 2, message:{...update.message, text:`/ping@${identity.username}`} };
+      assert.equal((await service('updates', ping)).status, 200);
+      assert.equal((await service('updates', ping)).status, 200);
+      assert.deepEqual(methods, ['sendMessage']);
+      methods.length = 0;
       const start = await startLogin();
       assert.equal(start.status, 200);
       const { data } = await start.json();
