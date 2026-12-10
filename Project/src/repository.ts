@@ -21,6 +21,8 @@ import type { Statistics, UserIdentity } from './shared/contracts.js';
 import { sessionIdleMs, type SessionRecord } from './sessions.js';
 
 export interface DatabaseState {
+  checklistItems: { id: string; owner: string; name: string; unit: 'minutes' | 'count' | 'fact'; members: string[] }[];
+  checklistMarks: { id: string; item: string; user: string; date: string; value: number | boolean }[];
   users: User[]; entities: Entity[]; tags: Tag[]; items: Item[]; activities: Activity[];
   teamExclusions: { id: string; teamId: string; userId: string; adminId: string; comment: string; createdAt: string }[];
   locationOverrides: LocationOverride[];
@@ -69,7 +71,7 @@ export interface Repository {
 export type CommunityPage = 'tags' | 'items' | 'tag-usage' | 'dashboard' | 'catalog-tags' | 'catalog-items';
 export type SessionPrincipal = { user: User; expiresAt: number; lastActiveAt?: string; telegramId?: string; managedAdmin?: boolean; policy?: DatabaseState['accessSettings']['site']; source?: 'demo' | 'telegram' };
 export function emptyState(): DatabaseState {
-  return { users: [], entities: [], tags: [], items: [], activities: [], teamExclusions: [], locationOverrides: [], telegramUsers: {}, managedAdmins: {}, accessSettings: {}, userPublicIds: {}, sessions: {}, authRequests: {} };
+  return { checklistItems: [], checklistMarks: [], users: [], entities: [], tags: [], items: [], activities: [], teamExclusions: [], locationOverrides: [], telegramUsers: {}, managedAdmins: {}, accessSettings: {}, userPublicIds: {}, sessions: {}, authRequests: {} };
 }
 
 /** A serialized unit of work. Failed callbacks never publish their mutations. */
@@ -83,7 +85,7 @@ export class MemoryRepository implements Repository {
     const { usernameChanges = [], entityLikes = [], ...snapshot } = structuredClone(initial);
     this.entityLikes = entityLikes;
     this.usernameChanges = usernameChanges;
-    this.state = { ...snapshot, accessSettings: snapshot.accessSettings ?? {}, locationOverrides: snapshot.locationOverrides ?? [], teamExclusions: structuredClone(initial.teamExclusions ?? []), managedAdmins: {...initial.managedAdmins}, userPublicIds: structuredClone(initial.userPublicIds ?? {}) };
+    this.state = { ...emptyState(), ...snapshot, accessSettings: snapshot.accessSettings ?? {}, locationOverrides: snapshot.locationOverrides ?? [], teamExclusions: structuredClone(initial.teamExclusions ?? []), managedAdmins: {...initial.managedAdmins}, userPublicIds: structuredClone(initial.userPublicIds ?? {}) };
     assignPublicIds(this.state);
     this.state.entities.forEach(upgradeChallengeGoal);
     for (const [id,, author] of starterBooks) {
@@ -174,7 +176,7 @@ CREATE TABLE IF NOT EXISTS klan_items (id text PRIMARY KEY, data jsonb NOT NULL)
 CREATE TABLE IF NOT EXISTS klan_activities (id text PRIMARY KEY, data jsonb NOT NULL);
 CREATE TABLE IF NOT EXISTS klan_auth (kind text NOT NULL, id text NOT NULL, data jsonb NOT NULL, PRIMARY KEY(kind,id));
 `;
-const tables = { users: 'klan_users', entities: 'klan_entities', tags: 'klan_tags', items: 'klan_items', activities: 'klan_activities', teamExclusions: 'klan_team_exclusions', locationOverrides: 'klan_location_overrides' } as const;
+const tables = { checklistItems: 'klan_checklist_items', checklistMarks: 'klan_checklist_marks', users: 'klan_users', entities: 'klan_entities', tags: 'klan_tags', items: 'klan_items', activities: 'klan_activities', teamExclusions: 'klan_team_exclusions', locationOverrides: 'klan_location_overrides' } as const;
 const authKeys = ['telegramUsers', 'sessions', 'authRequests', 'userPublicIds','managedAdmins','accessSettings'] as const;
 
 // Older rows with no recorded activity retain their original expiry until their browser returns.
@@ -520,6 +522,11 @@ export class PostgresRepository implements Repository {
       if (!(await connection.query('SELECT version FROM klan_migrations WHERE version=10')).rowCount) {
         await connection.query("CREATE INDEX klan_sessions_user ON klan_auth ((data->>'userId')) WHERE kind='sessions'");
         await connection.query('INSERT INTO klan_migrations(version) VALUES(10)');
+      }
+      if (!(await connection.query('SELECT version FROM klan_migrations WHERE version=11')).rowCount) {
+        await connection.query('CREATE TABLE klan_checklist_items (id text PRIMARY KEY, data jsonb NOT NULL)');
+        await connection.query('CREATE TABLE klan_checklist_marks (id text PRIMARY KEY, data jsonb NOT NULL)');
+        await connection.query('INSERT INTO klan_migrations(version) VALUES(11)');
       }
       await connection.query('COMMIT');
     } catch (error) { await connection.query('ROLLBACK'); throw error; }

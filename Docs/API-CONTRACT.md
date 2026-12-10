@@ -43,3 +43,13 @@ Base `/api`. DTOs in Project/src/shared/contracts.ts. All routes except health a
 The bot uses JSON POST requests under `/internal/telegram` with `Authorization: Bearer <BOT_INTERNAL_SECRET>`. `/updates` accepts a Telegram update, `/commands` registers the bot identity and waits up to 20 seconds for work, and `/command-result` acknowledges a command. The public gateway must block the entire prefix. See [architecture.md](architecture.md).
 
 Frontend routes: /login, /, /users, /users/:id, /events, /events/:id, /teams, /teams/:id, /challenges, /challenges/:id, /news, /news/:id, /feedback, /feedback/:id, /books, /books/:id, /rules, /rules/:id, /stats, /admin, /profile/import.
+
+### Чек-лист дня
+
+Все маршруты требуют сессии. Контекст участника определяется сервером.
+
+- `GET /api/checklist?month=YYYY-MM` возвращает `data.items` по убыванию числа участников и только свои `data.marks` за выбранный месяц.
+- `POST /api/checklist` создаёт позицию с полями `name` и `unit` (`minutes`, `count`, `fact`) и добавляет её создателю.
+- `PUT /api/checklist/:id/membership` с телом `{}` добавляет позицию себе. Повторный запрос сохраняет прежнее число участников.
+- `PUT /api/checklist/:id` обновляет название и тип. Собственную личную позицию может редактировать автор, совместную — администратор. При наличии отметок смена типа возвращает HTTP 409.
+- `PUT /api/checklist/:id/marks/YYYY-MM-DD` принимает `value` для своей позиции. Количество — целое неотрицательное число, факт — логическое значение. Значение `null` очищает ячейку. Дата календарная, без пересчёта часового пояса.

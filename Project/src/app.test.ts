@@ -241,3 +241,44 @@ test('geography omits missing coordinates and empty city names without dropping 
   const users = await (await fetch(`${base}/users`, { headers })).json();
   assert.equal(users.meta.total, 3);
 });
+
+test('shared checklist definitions require an admin and daily marks remain personal', async t => {
+  const seed = createSeed();
+  const actors = seed.users.slice(1, 3);
+  const tokens = ['d'.repeat(64), 'e'.repeat(64)];
+  actors.forEach((actor, i) => {
+    seed.telegramUsers[String(800 + i)] = actor.id;
+    seed.sessions[hashToken(tokens[i]!)] = { userId: actor.id, source: 'telegram', expiresAt: new Date(Date.now()+60000).toISOString() };
+  });
+  const {app} = createApp(new MemoryRepository(seed), {...config, telegramGroupMembershipRequired:false});
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/api';
+  const send = (actor: string, method: string, path: string, body?: unknown) => fetch(base + path, {
+    method, headers: { cookie: actor, origin: config.origin, 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const owner = 'klan_session=' + tokens[0], other = 'klan_session=' + tokens[1];
+  const admin = (await send('', 'POST', '/auth/demo', {})).headers.getSetCookie()[0]!.split(';')[0]!;
+  const fields = {name:'Чтение', unit:'minutes'};
+  const result = await send(owner, 'POST', '/checklist', fields);
+  assert.equal(result.status, 201);
+  const path = '/checklist/' + (await result.json()).data.id;
+  const day = path + '/marks/2026-10-05';
+  assert.equal((await send(other,'PUT',day,{value:5})).status,403);
+  assert.equal((await send(owner,'PUT',path,fields)).status,204);
+  for (let i=0; i<2; i++) assert.equal((await send(other,'PUT',path+'/membership',{})).status,204);
+  for (const member of [owner, other]) assert.equal((await send(member,'PUT',path,fields)).status,403);
+  assert.equal((await send(admin,'PUT',path,{...fields,name:'Книги'})).status,204);
+  assert.equal((await send(owner,'PUT',day,{value:45})).status,204);
+  assert.equal((await send(other,'PUT',day,{value:0})).status,204);
+  assert.equal((await send(other,'PUT',day,{value:8,user:actors[0]!.id})).status,400);
+  const list = async (actor: string) => (await (await send(actor,'GET','/checklist?month=2026-10')).json()).data;
+  assert.equal((await list(owner)).marks[0].value,45);
+  assert.equal((await list(other)).marks[0].value,0);
+  assert.equal((await list(other)).items[0].count,2);
+  assert.equal((await send(admin,'PUT',path,{...fields,unit:'fact'})).status,409);
+  assert.equal((await send(other,'PUT',day,{value:null})).status,204);
+  assert.equal((await list(other)).marks.length,0);
+  assert.equal((await list(owner)).marks.length,1);
+});

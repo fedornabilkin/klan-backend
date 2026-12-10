@@ -1,3 +1,4 @@
+import { checklistRouter } from './checklist.js';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -79,6 +80,7 @@ export function createApp(repo: Repository, config: Config, broadcast: Broadcast
   app.use('/api', rateLimit({ windowMs: 60 * 1000, limit: 500, standardHeaders: 'draft-8', legacyHeaders: false, message: { error: { code: 'RATE_LIMIT', message: 'Слишком много запросов. Попробуйте через минуту.' } } }));
   app.use('/api', auth.requireAuth);
   app.use('/api', express.json({ limit: '256kb' }));
+  app.use('/api/checklist', checklistRouter(repo));
   app.use('/api/admin/access', auth.requireAdmin, accessSettingsRouter(repo, config, authDependencies ?? botChannel, () => broadcast({type:'invalidate', resource:'access-settings'})));
   app.use('/api/location-catalog', createLocationCatalogRouter(repo, activity => notify('location-catalog', activity)));
   app.use('/api/admin/catalogs', createCatalogRouter(repo, notify));
