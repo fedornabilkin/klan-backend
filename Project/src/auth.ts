@@ -240,7 +240,7 @@ export function createAuth(
       if (previous) delete state.sessions[previous];
       const createdAt = new Date(timestamp).toISOString();
       state.sessions[hashToken(token)] = { userId: user.id, expiresAt: new Date(timestamp + config.sessionTtlMs).toISOString(), source, createdAt, lastActiveAt:createdAt, ...device };
-      return publicActivity(state, addActivity(state, user, 'вошёл в сообщество'));
+      return publicActivity(state, addActivity(state, user, 'зашел'));
     });
     res.cookie(sessionCookie, token, { ...cookieOptions, maxAge: config.sessionTtlMs });
     publishActivity(loginActivity);
@@ -294,7 +294,7 @@ export function createAuth(
       const token = readCookie(req.headers.cookie, sessionCookie);
       const activity = await repo.write(state => {
         if (token) delete state.sessions[hashToken(token)];
-        return publicActivity(state, addActivity(state, req.user!, 'вышел из сообщества'));
+        return publicActivity(state, addActivity(state, req.user!, 'вышел'));
       });
       res.clearCookie(sessionCookie, cookieOptions);
       publishActivity(activity);

@@ -21,7 +21,7 @@ import type { Statistics, UserIdentity } from './shared/contracts.js';
 import { sessionIdleMs, type SessionRecord } from './sessions.js';
 
 export interface DatabaseState {
-  checklistItems: { id: string; owner: string; name: string; unit: 'minutes' | 'count' | 'fact'; members: string[] }[];
+  checklistItems: { id: string; owner: string; name: string; unit: 'minutes' | 'count' | 'fact'; members: string[]; priorities?: { user: string; month: string }[] }[];
   checklistMarks: { id: string; item: string; user: string; date: string; value: number | boolean }[];
   users: User[]; entities: Entity[]; tags: Tag[]; items: Item[]; activities: Activity[];
   teamExclusions: { id: string; teamId: string; userId: string; adminId: string; comment: string; createdAt: string }[];

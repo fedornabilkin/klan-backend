@@ -35,7 +35,7 @@ export function membersMissing(state: DatabaseState, fields: MissingMemberField[
       case 'telegram': return absent(Object.values(state.telegramUsers));
       case 'login': return absent([
         ...Object.values(state.sessions).map(session => session.userId),
-        ...state.activities.filter(a => a.action === 'вошёл в сообщество' || a.action === 'вышел из сообщества').map(a => a.actor.id),
+        ...state.activities.filter(a => ['зашел', 'вышел', 'вошёл в сообщество', 'вышел из сообщества'].includes(a.action)).map(a => a.actor.id),
       ]);
       case 'city': return user => !user.location?.city?.trim();
       case 'tags': return user => !user.tags?.length;
@@ -65,7 +65,7 @@ function noEntry(field: 'facts' | 'achievements') {
 const conditions: Record<MissingMemberField, string> = {
   telegram: withoutUsers("SELECT data#>>'{}' FROM klan_auth WHERE kind='telegramUsers'"),
   login: withoutUsers(`SELECT data->>'userId' FROM klan_auth WHERE kind='sessions'
-    UNION ALL SELECT data#>>'{actor,id}' FROM klan_activities WHERE data->>'action' IN ('вошёл в сообщество','вышел из сообщества')`),
+    UNION ALL SELECT data#>>'{actor,id}' FROM klan_activities WHERE data->>'action' IN ('зашел','вышел','вошёл в сообщество','вышел из сообщества')`),
   city: "coalesce(klan_users.data#>>'{location,city}', '') !~ '[^[:space:]]'",
   tags: "coalesce(jsonb_array_length(nullif(klan_users.data->'tags','null')),0)=0",
   bio: "coalesce(klan_users.data->>'bio', '') !~ '[^[:space:]]'",
