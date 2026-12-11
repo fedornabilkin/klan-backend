@@ -21,6 +21,7 @@ import type { Statistics, UserIdentity } from './shared/contracts.js';
 import { sessionIdleMs, type SessionRecord } from './sessions.js';
 
 export interface DatabaseState {
+  notes: { id: string; owner: string; text: string; createdAt: string; status: 'active' | 'archive' }[];
   checklistItems: { id: string; owner: string; name: string; unit: 'minutes' | 'count' | 'fact'; members: string[]; priorities?: { user: string; month: string }[] }[];
   checklistMarks: { id: string; item: string; user: string; date: string; value: number | boolean }[];
   users: User[]; entities: Entity[]; tags: Tag[]; items: Item[]; activities: Activity[];
@@ -71,7 +72,7 @@ export interface Repository {
 export type CommunityPage = 'tags' | 'items' | 'tag-usage' | 'dashboard' | 'catalog-tags' | 'catalog-items';
 export type SessionPrincipal = { user: User; expiresAt: number; lastActiveAt?: string; telegramId?: string; managedAdmin?: boolean; policy?: DatabaseState['accessSettings']['site']; source?: 'demo' | 'telegram' };
 export function emptyState(): DatabaseState {
-  return { checklistItems: [], checklistMarks: [], users: [], entities: [], tags: [], items: [], activities: [], teamExclusions: [], locationOverrides: [], telegramUsers: {}, managedAdmins: {}, accessSettings: {}, userPublicIds: {}, sessions: {}, authRequests: {} };
+  return { notes: [], checklistItems: [], checklistMarks: [], users: [], entities: [], tags: [], items: [], activities: [], teamExclusions: [], locationOverrides: [], telegramUsers: {}, managedAdmins: {}, accessSettings: {}, userPublicIds: {}, sessions: {}, authRequests: {} };
 }
 
 /** A serialized unit of work. Failed callbacks never publish their mutations. */
@@ -176,7 +177,7 @@ CREATE TABLE IF NOT EXISTS klan_items (id text PRIMARY KEY, data jsonb NOT NULL)
 CREATE TABLE IF NOT EXISTS klan_activities (id text PRIMARY KEY, data jsonb NOT NULL);
 CREATE TABLE IF NOT EXISTS klan_auth (kind text NOT NULL, id text NOT NULL, data jsonb NOT NULL, PRIMARY KEY(kind,id));
 `;
-const tables = { checklistItems: 'klan_checklist_items', checklistMarks: 'klan_checklist_marks', users: 'klan_users', entities: 'klan_entities', tags: 'klan_tags', items: 'klan_items', activities: 'klan_activities', teamExclusions: 'klan_team_exclusions', locationOverrides: 'klan_location_overrides' } as const;
+const tables = { notes: 'klan_notes', checklistItems: 'klan_checklist_items', checklistMarks: 'klan_checklist_marks', users: 'klan_users', entities: 'klan_entities', tags: 'klan_tags', items: 'klan_items', activities: 'klan_activities', teamExclusions: 'klan_team_exclusions', locationOverrides: 'klan_location_overrides' } as const;
 const authKeys = ['telegramUsers', 'sessions', 'authRequests', 'userPublicIds','managedAdmins','accessSettings'] as const;
 
 // Older rows with no recorded activity retain their original expiry until their browser returns.
@@ -527,6 +528,10 @@ export class PostgresRepository implements Repository {
         await connection.query('CREATE TABLE klan_checklist_items (id text PRIMARY KEY, data jsonb NOT NULL)');
         await connection.query('CREATE TABLE klan_checklist_marks (id text PRIMARY KEY, data jsonb NOT NULL)');
         await connection.query('INSERT INTO klan_migrations(version) VALUES(11)');
+      }
+      if (!(await connection.query('SELECT version FROM klan_migrations WHERE version=12')).rowCount) {
+        await connection.query('CREATE TABLE klan_notes (id text PRIMARY KEY, data jsonb NOT NULL)');
+        await connection.query('INSERT INTO klan_migrations(version) VALUES(12)');
       }
       await connection.query('COMMIT');
     } catch (error) { await connection.query('ROLLBACK'); throw error; }

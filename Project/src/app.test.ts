@@ -242,7 +242,7 @@ test('geography omits missing coordinates and empty city names without dropping 
   assert.equal(users.meta.total, 3);
 });
 
-test('shared checklist definitions require an admin and daily marks remain personal', async t => {
+async function personalSession(t: import('node:test').TestContext) {
   const seed = createSeed();
   const actors = seed.users.slice(1, 3);
   const tokens = ['d'.repeat(64), 'e'.repeat(64)];
@@ -260,6 +260,32 @@ test('shared checklist definitions require an admin and daily marks remain perso
   });
   const owner = 'klan_session=' + tokens[0], other = 'klan_session=' + tokens[1];
   const admin = (await send('', 'POST', '/auth/demo', {})).headers.getSetCookie()[0]!.split(';')[0]!;
+  return { send, owner, other, admin, actors };
+}
+
+test('voice notes are private, newest first and only the owner can change status', async t => {
+  const { send, owner, other, admin } = await personalSession(t);
+  const list = async (actor: string) => (await (await send(actor, 'GET', '/notes')).json()).data;
+  assert.equal((await send(owner, 'POST', '/notes', { text: ' ' })).status, 400);
+  const first = (await (await send(owner, 'POST', '/notes', { text: ' Первое ' })).json()).data;
+  assert.equal(first.status, 'active');
+  assert.equal(first.text, 'Первое');
+  const second = (await (await send(owner, 'POST', '/notes', { text: 'Второе' })).json()).data;
+  assert.deepEqual(await list(owner), [second, first]);
+  const path = '/notes/' + first.id + '/status';
+  for (const actor of [other, admin]) {
+    assert.deepEqual(await list(actor), []);
+    assert.equal((await send(actor, 'PUT', path, { status: 'archive' })).status, 404);
+  }
+  assert.equal((await send(owner, 'PUT', path, { status: 'archive', text: 'Замена' })).status, 400);
+  for (const status of ['archive', 'active']) {
+    assert.equal((await send(owner, 'PUT', path, { status })).status, 200);
+    assert.deepEqual(await list(owner), [second, { ...first, status }]);
+  }
+});
+
+test('shared checklist definitions require an admin and daily marks remain personal', async t => {
+  const { send, owner, other, admin, actors } = await personalSession(t);
   const fields = {name:'Чтение', unit:'minutes'};
   const result = await send(owner, 'POST', '/checklist', fields);
   assert.equal(result.status, 201);

@@ -1,3 +1,4 @@
+import { notesRouter } from './notes.js';
 import { checklistRouter } from './checklist.js';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -81,6 +82,7 @@ export function createApp(repo: Repository, config: Config, broadcast: Broadcast
   app.use('/api', auth.requireAuth);
   app.use('/api', express.json({ limit: '256kb' }));
   app.use('/api/checklist', checklistRouter(repo));
+  app.use('/api/notes', notesRouter(repo));
   app.use('/api/admin/access', auth.requireAdmin, accessSettingsRouter(repo, config, authDependencies ?? botChannel, () => broadcast({type:'invalidate', resource:'access-settings'})));
   app.use('/api/location-catalog', createLocationCatalogRouter(repo, activity => notify('location-catalog', activity)));
   app.use('/api/admin/catalogs', createCatalogRouter(repo, notify));
@@ -400,6 +402,7 @@ export function createApp(repo: Repository, config: Config, broadcast: Broadcast
           if (entity.author?.id === userId) delete entity.author;
           if (entity.organizer && 'userId' in entity.organizer && entity.organizer.userId === userId) delete entity.organizer;
         }
+        state.notes = state.notes.filter(note => note.owner !== userId);
         for (const [token, session] of Object.entries(state.sessions)) if (session.userId === userId) delete state.sessions[token];
         for (const [telegramId, linkedUserId] of Object.entries(state.telegramUsers)) if (linkedUserId === userId) delete state.telegramUsers[telegramId];
         for (const [requestId, request] of Object.entries(state.authRequests)) if (request.userId === userId) delete state.authRequests[requestId];
