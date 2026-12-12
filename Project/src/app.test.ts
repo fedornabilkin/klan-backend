@@ -323,3 +323,31 @@ test('shared checklist definitions require an admin and daily marks remain perso
   assert.equal((await send(owner, 'POST', '/checklist', {...fields, name: ' книги '})).status, 409);
   assert.equal((await list(owner)).marks.length,1);
 });
+
+test('day snapshot isolates activities and slots even from admins and supports backfill', async t => {
+  const { send, owner, other, admin } = await personalSession(t);
+  const day = '/snapshot/2025-01-03';
+  const previous = '/snapshot/2025-01-02';
+  const get = async (actor: string, path = day) => (await (await send(actor, 'GET', path)).json()).data;
+  const entry = { slot: 0, offset: -180, item: { name: 'Чтение', killer: false } };
+  const created = await send(owner, 'PUT', day, entry);
+  assert.equal(created.status, 200);
+  const { items, slots } = await get(owner);
+  const id = items[0].id;
+  assert.deepEqual(slots, { 0: id });
+  const tag = '/snapshot/items/' + id + '/killer';
+  for (const actor of [other, admin]) {
+    assert.deepEqual(await get(actor), { items: [], slots: {} });
+    assert.equal((await send(actor, 'PUT', day, { ...entry, item: id })).status, 404);
+    assert.equal((await send(actor, 'PUT', tag, { killer: true })).status, 404);
+  }
+  assert.equal((await send(owner, 'PUT', day, entry)).status, 409);
+  assert.equal((await send(owner, 'PUT', day, { ...entry, slot: 96 })).status, 400);
+  assert.equal((await send(owner, 'PUT', '/snapshot/2999-01-01', entry)).status, 400);
+  assert.equal((await send(owner, 'PUT', previous, { ...entry, item: id, slot: 95 })).status, 200);
+  assert.equal((await send(owner, 'PUT', tag, { killer: true })).status, 200);
+  assert.equal((await get(owner, previous)).items[0].killer, true);
+  assert.equal((await send(owner, 'PUT', day, { ...entry, item: null })).status, 200);
+  assert.deepEqual((await get(owner)).slots, {});
+  assert.deepEqual((await get(owner, previous)).slots, { 95: id });
+});

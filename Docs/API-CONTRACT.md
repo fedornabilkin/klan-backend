@@ -62,3 +62,10 @@ Frontend routes: /login, /, /users, /users/:id, /events, /events/:id, /teams, /t
 - GET /api/notes возвращает только свои записи (id, text, createdAt, status), новые сверху. Клиент фильтрует их по локальной дате создания и статусу.
 - POST /api/notes принимает text (1–20000 символов) и возвращает запись со статусом active. Клиент передаёт распознанный текст без аудио. Сервер не проверяет способ ввода.
 - PUT /api/notes/:id/status принимает status (active или archive). Чужая запись возвращает 404. Текст сохранённой заметки не редактируется.
+
+### Слепок дня
+
+- GET /api/snapshot/YYYY-MM-DD возвращает личные занятия items (id, name, killer) и slots — соответствия номера четверти часа и id занятия.
+- PUT /api/snapshot/YYYY-MM-DD принимает slot (0–95), offset в минутах по Date.getTimezoneOffset() и item (id, null для очистки или объект с name и killer для создания). Возвращает обновлённый день.
+- PUT /api/snapshot/items/:id/killer принимает логическое killer. Метка действует во всей истории автора.
+- Автор определяется по сессии, в том числе для администраторов. Данные не публикуются в ленте.
