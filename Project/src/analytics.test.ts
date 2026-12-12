@@ -81,6 +81,8 @@ test('challenge values stay separated by challenge and unit; snapshots use actua
 
 test('members support activity filtering, search, stable pagination and null last activity', () => {
   const state = fixture();
+  const names = (sort: string) => membersAnalytics(state, range, { sort }).data.map(row => row.user.name);
+  assert.deepEqual(names('-name'), names('name').reverse());
   const first = membersAnalytics(state, range, { sort: '-actions', limit: 1 });
   const second = membersAnalytics(state, range, { sort: '-actions', limit: 1, page: 2 });
   assert.equal(first.data[0]?.user.id, 'a');

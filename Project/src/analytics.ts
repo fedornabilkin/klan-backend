@@ -16,7 +16,7 @@ const rangeSchema = z.object({ from: dateSchema.optional(), to: dateSchema.optio
 const membersSchema = z.object({
   q: z.string().trim().max(200).default(''),
   activity: z.enum(['all', 'active', 'inactive']).default('all'),
-  sort: z.enum(['-actions', '-lastActivity', '-completeness', 'name', '-joinedAt']).default('-actions'),
+  sort: z.enum(['-actions', '-lastActivity', '-completeness', 'name', '-name', '-joinedAt']).default('-actions'),
   page: z.coerce.number().int().min(1).max(100000).default(1),
   limit: z.coerce.number().int().min(1).max(50).default(12),
 });
@@ -190,6 +190,7 @@ export function membersAnalytics(state: DatabaseState, range: AnalyticsRange, in
     .filter(row => query.activity === 'all' || (query.activity === 'active' ? row.period.actions > 0 : row.period.actions === 0));
   rows.sort((a, b) => {
     const compared = query.sort === 'name' ? a.user.name.localeCompare(b.user.name, 'ru')
+      : query.sort === '-name' ? b.user.name.localeCompare(a.user.name, 'ru')
       : query.sort === '-actions' ? b.period.actions - a.period.actions
       : query.sort === '-completeness' ? b.profileCompleteness - a.profileCompleteness
       : query.sort === '-joinedAt' ? Date.parse(b.user.joinedAt) - Date.parse(a.user.joinedAt)
