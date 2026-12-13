@@ -38,7 +38,7 @@ export interface Entity {
   publicId?: number; participantCount?: number; teamCount?: number; readerCount?: number;
   id: string; type: Exclude<Resource, 'users'>; title: string; description: string;
   status: string; category: string; tags: Tag[]; createdAt: string;
-  location?: Location; schedule?: { start: string; end: string }; cover?: string;
+  location?: Location; schedule?: { start: string; end: string; timeZone?: string }; cover?: string;
   participants: Participation[]; author?: User; motto?: string; content?: string;
   goal?: { target: number; unit: string; scope?: 'participant' }; results?: ChallengeResult[];
   teamChallenges?: TeamChallengeSummary[];

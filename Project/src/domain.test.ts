@@ -84,6 +84,39 @@ test('result cannot be recorded before exact start time even on same calendar da
   entity.schedule!.start = '2026-11-11T12:00:00Z';
   assert.throws(() => setResult(state, entity.id, state.users[0]!, { date: '2026-11-11', value: 10 }, now), { code: 'CHALLENGE_NOT_STARTED' });
 });
+test('challenge days use the shared calendar across UTC midnight, including legacy schedules', () => {
+  const now = new Date('2026-12-02T21:15:00Z'), state = createSeed(now), admin = state.users[0]!;
+  const challenge = state.entities.find(e => e.id === 'challenge-1')!;
+  challenge.schedule = {start:'2026-12-02T21:00:00Z', end:'2026-12-10T20:59:00Z'};
+  challenge.results = [];
+  const save = (date: string) => setResult(state, challenge.id, admin, {date, value:15}, now);
+  for (const date of ['2026-12-01', '2026-12-02', '2026-12-04']) {
+    assert.throws(() => save(date), {code:'INVALID_RESULT_DATE'});
+  }
+  save('2026-12-03');
+  assert.equal(challenge.results.length, 1);
+  const edit = (start: string) => editEntity(state, 'challenges', challenge.id, {
+    schedule:{ ...challenge.schedule, start }
+  }, admin);
+  assert.throws(() => edit('2026-12-03T21:00:00Z'), {code:'RESULTS_OUTSIDE_SCHEDULE'});
+  challenge.results.push({user:admin, date:'2026-12-02', value:1});
+  assert.equal(editEntity(state, 'challenges', challenge.id, {title:'Декабрь'}, admin).results?.length, 2);
+});
+
+test('challenge time zone belongs to its schedule, not the result author', () => {
+  const now = new Date('2026-12-02T17:10:00Z'), state = createSeed(now), admin = state.users[0]!;
+  const challenge = state.entities.find(e => e.id === 'challenge-1')!;
+  challenge.results = [];
+  const schedule = {start:'2026-12-02T17:00:00Z', end:'2026-12-10T16:59:00Z', timeZone:'Asia/Novosibirsk'};
+  assert.throws(() => editEntity(state, 'challenges', challenge.id, {schedule:{...schedule,timeZone:'Unknown/Zone'}}, admin));
+  editEntity(state, 'challenges', challenge.id, {schedule}, admin);
+  const save = (date: string) => setResult(state, challenge.id, admin, {date,value:5}, now);
+  assert.throws(() => save('2026-12-02'), {code:'INVALID_RESULT_DATE'});
+  assert.equal(save('2026-12-03').results?.[0]?.date, '2026-12-03');
+  editEntity(state, 'challenges', challenge.id, {schedule:{start:schedule.start, end:schedule.end}}, admin);
+  assert.equal(challenge.schedule?.timeZone, schedule.timeZone);
+});
+
 test('existing results lock challenge metric and incompatible attendance conversion', () => {
   const state = createSeed();
   assert.throws(() => editEntity(state, 'challenges', 'challenge-1', { category: 'attendance' }, state.users[0]!), { code: 'CHALLENGE_METRIC_LOCKED' });

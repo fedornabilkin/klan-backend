@@ -1,3 +1,4 @@
+import { challengeDay } from './shared/challenge-dates.js';
 import { assignPublicIds } from './user-ids.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -66,7 +67,13 @@ export const entitySchema = z.object({
   title: shortText, description: z.string().trim().max(5000), status: statusSchema.default('active'),
   category: categorySchema.default(''), content: z.string().max(30000).optional(),
   tags: tagsSchema.default([]), location: locationSchema.optional(),
-  schedule: z.object({ start: z.iso.datetime({ offset: true }), end: z.iso.datetime({ offset: true }) }).optional(),
+  schedule: z.object({
+    start: z.iso.datetime({ offset: true }), end: z.iso.datetime({ offset: true }),
+    timeZone: z.string().min(1).max(64).refine(timeZone => {
+      try { new Intl.DateTimeFormat('ru-RU', { timeZone }); return true; }
+      catch { return false; }
+    }, 'Неизвестный часовой пояс').optional(),
+  }).optional(),
   motto: z.string().trim().max(200).optional(), goal: z.object({ target: z.number().positive().max(1e9), unit: shortText, scope: z.literal('participant').optional() }).optional(),
   capacity: z.number().int().positive().max(100000).nullish(),
   organizer: z.union([z.object({ userId: shortText }).strict(), z.object({ name: shortText }).strict()]).nullish(),
@@ -271,7 +278,16 @@ function validateEntity(state: DatabaseState, entity: Entity, original?: Entity)
     const conflict = state.entities.some(team => team.type === 'teams' && team.id !== entity.id && team.status === 'active' && team.participants.some(p => entity.participants.some(other => other.user.id === p.user.id)));
     if (conflict) throw new HttpError(409, 'ACTIVE_TEAM_EXISTS', 'У участников уже есть другая активная команда');
   }
-  if (entity.type === 'challenges' && entity.schedule && entity.results?.some(r => r.date < entity.schedule!.start.slice(0, 10) || r.date > entity.schedule!.end.slice(0, 10))) throw new HttpError(409, 'RESULTS_OUTSIDE_SCHEDULE', 'Новые даты исключают существующие результаты');
+  if (entity.type === 'challenges' && entity.schedule && entity.results?.length) {
+    const { start, end, timeZone } = entity.schedule;
+    const first = challengeDay(start, timeZone), last = challengeDay(end, timeZone);
+    const previous = original?.schedule;
+    // A legacy entry on the preceding UTC date must not block unrelated edits.
+    const changed = !previous || first !== challengeDay(previous.start, previous.timeZone)
+      || last !== challengeDay(previous.end, previous.timeZone);
+    if (changed && entity.results.some(row => row.date < first || row.date > last))
+      throw new HttpError(409, 'RESULTS_OUTSIDE_SCHEDULE', 'Новые даты исключают существующие результаты');
+  }
   if (entity.type === 'challenges' && (entity.results?.length || entity.pendingResults?.length) && original && (entity.category !== original.category || entity.goal?.unit !== original.goal?.unit)) throw new HttpError(409, 'CHALLENGE_METRIC_LOCKED', 'Нельзя менять тип или единицу измерения челленджа после добавления результатов');
   if (entity.type === 'challenges' && entity.category === 'attendance' && entity.results?.some(result => ![0, 1].includes(result.value))) throw new HttpError(409, 'INVALID_ATTENDANCE_RESULTS', 'Существующие результаты несовместимы с отметкой посещения');
 }
@@ -300,6 +316,9 @@ export function editEntity(state: DatabaseState, resource: Entity['type'], id: s
   if (resource === 'feedback' && values.status !== undefined) requireAdmin(actor);
   if (values.tags) values.tags = canonicalTags(state, values.tags);
   if (resource === 'challenges' && values.goal) values.goal.scope = 'participant';
+  if (resource === 'challenges' && values.schedule && original.schedule?.timeZone) {
+    values.schedule.timeZone ??= original.schedule.timeZone;
+  }
   const entity = { ...original, ...values };
   validateEntity(state, entity, original);
   Object.assign(original, entity);
@@ -345,7 +364,9 @@ export function writeChallengeDay(state: DatabaseState, id: string, actor: User,
   if (!participation) throw new HttpError(403, 'JOIN_REQUIRED', 'Сначала присоединитесь к челленджу');
   if (!entity.schedule || Date.parse(entity.schedule.end) <= now.getTime() || ['completed', 'archived', 'closed', 'draft'].includes(entity.status)) throw new HttpError(409, 'CHALLENGE_FINISHED', 'Челлендж завершён, редактирование закрыто');
   if (Date.parse(entity.schedule.start) > now.getTime()) throw new HttpError(409, 'CHALLENGE_NOT_STARTED', 'Челлендж ещё не начался');
-  if (values.date < entity.schedule.start.slice(0, 10) || values.date > entity.schedule.end.slice(0, 10) || values.date > now.toISOString().slice(0, 10)) throw new HttpError(400, 'INVALID_RESULT_DATE', 'Дата должна находиться в периоде челленджа и не быть в будущем');
+  const { start, end, timeZone } = entity.schedule;
+  if (values.date < challengeDay(start, timeZone) || values.date > challengeDay(end, timeZone) || values.date > challengeDay(now, timeZone))
+    throw new HttpError(400, 'INVALID_RESULT_DATE', 'Дата должна находиться в периоде челленджа и не быть в будущем');
   if (entity.category === 'attendance' && ![0, 1].includes(values.value)) throw new HttpError(400, 'INVALID_ATTENDANCE', 'Для отметки посещения используйте 0 или 1');
   if (entity.category !== 'distance' && !Number.isInteger(values.value)) throw new HttpError(400, 'INVALID_CHALLENGE_RESULT', 'Укажите целый результат');
   entity.results ??= [];
