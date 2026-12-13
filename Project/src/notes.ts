@@ -4,7 +4,10 @@ import { z } from 'zod';
 import { notFound } from './errors.js';
 import type { Repository } from './repository.js';
 
-const create = z.strictObject({ text: z.string().trim().min(1).max(20000) });
+const create = z.strictObject({
+  text: z.string().trim().min(1).refine(value => Array.from(value).length <= 5000,
+    'В заметке может быть не больше 5 000 символов.'),
+});
 const change = z.strictObject({ status: z.enum(['active', 'archive']) });
 
 export function notesRouter(repo: Repository) {

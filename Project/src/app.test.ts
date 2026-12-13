@@ -263,6 +263,18 @@ async function personalSession(t: import('node:test').TestContext) {
   return { send, owner, other, admin, actors };
 }
 
+test('voice notes accept up to 5000 Unicode characters without silent truncation', async t => {
+  const { send, owner } = await personalSession(t);
+  const text = 'я'.repeat(4999) + '🏆';
+  const accepted = await send(owner, 'POST', '/notes', { text });
+  assert.equal(accepted.status, 201);
+  assert.equal((await accepted.json()).data.text, text);
+  assert.equal((await send(owner, 'POST', '/notes', { text: text + 'а' })).status, 400);
+  const list = (await (await send(owner, 'GET', '/notes')).json()).data;
+  assert.equal(list.length, 1);
+  assert.equal(list[0].text, text);
+});
+
 test('voice notes are private, newest first and only the owner can change status', async t => {
   const { send, owner, other, admin } = await personalSession(t);
   const list = async (actor: string) => (await (await send(actor, 'GET', '/notes')).json()).data;
