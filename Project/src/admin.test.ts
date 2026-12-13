@@ -65,6 +65,23 @@ test('catalog and analytics HTTP routes enforce group capabilities and preserve 
   const dayResult = await request('/challenges/challenge-1/results?view=day', 1, 'PUT', {date:today, value:0});
   assert.equal(dayResult.status, 200);
   assert.deepEqual((await dayResult.json()).data, {date:today,value:0});
+  for (const role of [0, 1, 2]) {
+    const content = 'Описание одной задачи '.repeat(20);
+    const created = await request('/feedback', role, 'POST', {
+      title:'Подсказка для заметок', category:'Заметки', content,
+      ...(role !== 1 && {status:'closed'}),
+    });
+    assert.equal(created.status, 201);
+    const entry = (await created.json()).data;
+    assert.equal(entry.status, 'open');
+    assert.equal(entry.category, 'Заметки');
+    assert.equal(entry.description, '');
+    assert.deepEqual(entry.tags, []);
+    const detail = (await (await request('/feedback/'+entry.publicId, role)).json()).data;
+    assert.equal(detail.content, content);
+    const list = (await (await request('/feedback?view=cards', role)).json()).data;
+    assert.equal(list.find((item: {id:string}) => item.id === entry.id).description, content.slice(0, 240));
+  }
   const feedback = '/feedback/feedback-2';
   const original = (await (await request(feedback, 1)).json()).data;
   assert.deepEqual(original.likes, { count: 0, liked: false });

@@ -80,6 +80,7 @@ export const entitySchema = z.object({
 }).strict();
 // PATCH must not apply creation defaults to omitted fields.
 const entityPatchSchema = entitySchema.partial().extend({ status: statusSchema.optional(), category: categorySchema.optional(), tags: tagsSchema.optional() });
+const feedbackCreateSchema = entitySchema.extend({ description: entitySchema.shape.description.default('') });
 const bookAuthorSchema = z.string().trim().max(200).optional();
 const bookCreateSchema = entitySchema.extend({ status: statusSchema.default('published'), bookAuthor: bookAuthorSchema });
 const bookPatchSchema = entityPatchSchema.extend({ bookAuthor: bookAuthorSchema });
@@ -294,9 +295,10 @@ function validateEntity(state: DatabaseState, entity: Entity, original?: Entity)
 export function createEntity(state: DatabaseState, resource: Entity['type'], input: unknown, actor: User): Entity {
   if (resource !== 'feedback' && resource !== 'books') requireCapability(actor, 'content.manage');
   const bookSchema = hasCapability(actor, 'content.manage') ? bookCreateSchema : memberBookSchema;
-  const values: z.infer<typeof entitySchema> = (resource === 'books' ? bookSchema : entitySchema).parse(input);
+  const createSchema = resource === 'feedback' ? feedbackCreateSchema : resource === 'books' ? bookSchema : entitySchema;
+  const values: z.infer<typeof entitySchema> = createSchema.parse(input);
   if (resource === 'books' && values.status !== 'published') requireCapability(actor, 'content.manage');
-  if (resource === 'feedback' && (actor.role !== 'admin' || values.status === 'active')) values.status = 'open';
+  if (resource === 'feedback') values.status = 'open';
   const entity: Entity = { ...values, id: randomUUID(), type: resource, createdAt: new Date().toISOString(), participants: [], author: actor, tags: canonicalTags(state, values.tags) };
   if (resource === 'books') entity.readers = [];
   if (resource === 'challenges') {

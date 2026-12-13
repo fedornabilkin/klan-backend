@@ -7,7 +7,9 @@ import { activityView } from './activity-view.js';
 import { missingMembersSql, type MissingMemberField } from './admin-member-filters.js';
 
 export function entityCard(entity: Entity) {
-  const { id, publicId, type, title, description, status, category, tags, createdAt, location, schedule, goal } = entity;
+  const { id, publicId, type, title, status, category, tags, createdAt, location, schedule, goal } = entity;
+  const description = type === 'feedback' && !entity.description
+    ? Array.from(entity.content ?? '').slice(0, 240).join('') : entity.description;
   return { id, publicId, type, title, description, status, category, tags, createdAt, location, schedule, goal,
     ...(entity.bookAuthor && { bookAuthor: entity.bookAuthor }),
     ...(type === 'challenges' && { teamCount: new Set(entity.participants.flatMap(row => row.team ? [row.team.id] : [])).size }),
@@ -237,7 +239,12 @@ export async function readList(db: PoolClient, resource: Resource, q: Query, dra
     return { data: ids.map(id => byId.get(id)), meta: pageMeta };
   }
   if (cards) {
-    const rows = (await db.query(entityCardSelect + ' WHERE e.id=ANY($1)', [ids])).rows;
+    // Only the visible feedback cards need a preview. Leave the full record unchanged.
+    const select = resource === 'feedback' ? `SELECT e.id,
+      CASE WHEN coalesce(e.card->>'description','') = ''
+        THEN e.card || jsonb_build_object('description', left(coalesce(e.detail->>'content',''), 240))
+        ELSE e.card END AS card FROM klan_entities e` : entityCardSelect;
+    const rows = (await db.query(select + ' WHERE e.id=ANY($1)', [ids])).rows;
     const byId = new Map(rows.map(r => [r.id,r.card]));
     return { data: ids.map(id => byId.get(id)), meta: pageMeta };
   }
