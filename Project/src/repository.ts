@@ -5,9 +5,10 @@ import { analyticsState } from './analytics-reads.js';
 import { HttpError, notFound } from './errors.js';
 import { migratedGoal, upgradeChallengeGoal } from './challenge-goals.js';
 import { isDeploymentAdmin, reconcileDeploymentAdmins } from './deployment-admins.js';
+import { refreshTeamTags, teamTags } from './team-tags.js';
 import { cardProjection, readProjections } from './read-projections.js';
 import { starterBooks } from './starter-books.js';
-import { activeTeamUserIds, entityCardSelect, readList, readDetail, readActivity } from './resource-reads.js';
+import { activeTeamLeaderIds, membershipColumns, entityCardSelect, readList, readDetail, readActivity } from './resource-reads.js';
 import type { Query } from './domain.js';
 import type { AdminMemberList } from './admin-member-filters.js';
 import type { LikeSummary, ListResponse, Resource } from './shared/contracts.js';
@@ -118,6 +119,7 @@ export class MemoryRepository implements Repository {
     this.state = { ...emptyState(), ...snapshot, accessSettings: snapshot.accessSettings ?? {}, locationOverrides: snapshot.locationOverrides ?? [], teamExclusions: structuredClone(initial.teamExclusions ?? []), managedAdmins: {...initial.managedAdmins}, userPublicIds: structuredClone(initial.userPublicIds ?? {}) };
     assignPublicIds(this.state);
     this.state.entities.forEach(upgradeChallengeGoal);
+    refreshTeamTags(this.state);
     for (const [id,, author] of starterBooks) {
       const book = this.state.entities.find(e => e.type === 'books' && e.id === id);
       if (book && book.bookAuthor === undefined && book.category === author) {
@@ -161,6 +163,7 @@ export class MemoryRepository implements Repository {
         checkUsernames(usernameSnapshot(this.state.users),draft.users);
         assignPublicIds(draft);
         draft.entities.forEach(upgradeChallengeGoal);
+        refreshTeamTags(draft);
         if (likes.length) {
           const entities = new Set(draft.entities.map(e => e.id));
           const users = new Set(draft.users.map(u => u.id));
@@ -250,7 +253,7 @@ export class PostgresRepository implements Repository {
     return rows.rows.map(row => row.data);
   }
   async presenceProfiles(ids: string[]): Promise<UserIdentity[]> {
-    const rows = await this.pool.query<UserIdentity>(`SELECT u.id, p.*, u.id IN (${activeTeamUserIds}) AS "hasActiveTeam"
+    const rows = await this.pool.query<UserIdentity>(`SELECT u.id, p.*, ${membershipColumns('u.id')}
       FROM unnest($1::text[]) WITH ORDINALITY online(id, pos) JOIN klan_users u ON u.id=online.id,
       jsonb_to_record(u.data) p(name text, "firstName" text, "lastName" text, callsign text, "publicId" float8, initials text, color text)
       ORDER BY online.pos`, [ids]);
@@ -258,10 +261,10 @@ export class PostgresRepository implements Repository {
   }
   async geographyUsers(overview = false): Promise<MapUser[]> {
     if (overview) {
-      return (await this.pool.query(`SELECT id,id IN (${activeTeamUserIds}) AS "hasActiveTeam",p.* FROM klan_users,jsonb_to_record(data) p(name text,"firstName" text,"lastName" text,callsign text,"publicId" float8,
+      return (await this.pool.query(`SELECT id,${membershipColumns('id')},p.* FROM klan_users,jsonb_to_record(data) p(name text,"firstName" text,"lastName" text,callsign text,"publicId" float8,
         location jsonb,initials text,color text,"joinedAt" text) ORDER BY id`)).rows as MapUser[];
     }
-    const result = await this.pool.query<MapUser>(`SELECT u.id, u.id IN (${activeTeamUserIds}) AS "hasActiveTeam", p.* FROM klan_users u,
+    const result = await this.pool.query<MapUser>(`SELECT u.id, ${membershipColumns('u.id')}, p.* FROM klan_users u,
       jsonb_to_record(u.data) AS p(name text, "firstName" text, "lastName" text, username text, callsign text, bio text, location jsonb,
         interests jsonb, facts jsonb, achievements jsonb, tags jsonb, "joinedAt" text, "publicId" double precision,
         initials text, color text) ORDER BY u.id`);
@@ -419,7 +422,8 @@ export class PostgresRepository implements Repository {
 
   private async sessionRows(keys: string[], at: number, withProfile: boolean) {
     const result = await this.pool.query(`
-      SELECT s.id, ${sessionDeadlineSql} AS expires, CASE WHEN $3 THEN u.data - ARRAY['communityImport','historicalImport','importProvenance']
+      SELECT s.id, ${sessionDeadlineSql} AS expires, CASE WHEN $3 THEN (u.data - ARRAY['communityImport','historicalImport','importProvenance'])
+        || jsonb_build_object('isTeamLeader', u.id IN (${activeTeamLeaderIds}))
         ELSE jsonb_build_object('id',u.id,'role',u.data->'role','access',u.data->'access') END AS profile, s.data->>'source' AS source,
         (SELECT id FROM klan_auth WHERE kind = 'telegramUsers' AND data = to_jsonb(u.id) LIMIT 1) AS telegram,
         (SELECT jsonb_object_agg(id,data) FROM klan_auth WHERE kind='managedAdmins') AS bindings,
@@ -584,6 +588,19 @@ export class PostgresRepository implements Repository {
           console.warn('Telegram username conflicts exist. Unique index deferred until existing profiles are reviewed.');
         }
       }
+      if (!(await connection.query('SELECT version FROM klan_migrations WHERE version=15')).rowCount) {
+        await connection.query('SELECT pg_advisory_xact_lock(54652602)');
+        const teams = await connection.query<Pick<Entity, 'id' | 'participants'>>(
+          "SELECT id, detail->'participants' AS participants FROM klan_entities WHERE kind='teams'");
+        if (teams.rowCount) {
+          const users = await connection.query<Pick<User, 'id' | 'tags'>>("SELECT id, data->'tags' AS tags FROM klan_users");
+          const profiles = new Map(users.rows.map(user => [user.id, user]));
+          const updates = teams.rows.map(team => ({ id: team.id, tags: teamTags(team, profiles) }));
+          await connection.query(`UPDATE klan_entities e SET data=e.data || jsonb_build_object('category','','tags',t.tags)
+            FROM jsonb_to_recordset($1::jsonb) t(id text,tags jsonb) WHERE e.kind='teams' AND e.id=t.id`, [JSON.stringify(updates)]);
+        }
+        await connection.query('INSERT INTO klan_migrations(version) VALUES(15)');
+      }
       await connection.query('COMMIT');
     } catch (error) { await connection.query('ROLLBACK'); throw error; }
     finally { connection.release(); }
@@ -671,6 +688,7 @@ export class PostgresRepository implements Repository {
       checkUsernames(usernames,state.users);
       assignPublicIds(state);
       state.entities.forEach(upgradeChallengeGoal);
+      refreshTeamTags(state);
       const communityChanged = await this.save(connection, before, state);
       for (const change of changes) {
         await connection.query(`INSERT INTO klan_username_changes

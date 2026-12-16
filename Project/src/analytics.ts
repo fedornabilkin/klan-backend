@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Activity, Entity, User } from './shared/contracts.js';
 import type { AnalyticsChallenge, AnalyticsCount, AnalyticsMember, AnalyticsMembers, AnalyticsParticipation, AnalyticsRange, CommunityAnalytics, MemberAnalytics } from './shared/analytics.js';
 import type { DatabaseState, Repository } from './repository.js';
-import { getUser, paginate, publicActivity } from './domain.js';
+import { activeTeamMembers, getUser, paginate, publicActivity } from './domain.js';
 import { HttpError } from './errors.js';
 import { requireCapability } from './access.js';
 
@@ -74,7 +74,7 @@ function completeness(user: User): number {
 
 function memberIndex(state: DatabaseState, range: AnalyticsRange, activities: Activity[]) {
   const own = new Map<string,Activity[]>(), results = new Map<string,number>();
-  const activeMembers = new Set<string>();
+  const activeMembers = activeTeamMembers(state.entities);
   const current = new Map<string,{events:number;challenges:number;teams:number;books:number}>();
   for (const activity of activities) {
     const rows = own.get(activity.actor.id);
@@ -86,7 +86,6 @@ function memberIndex(state: DatabaseState, range: AnalyticsRange, activities: Ac
     const ids = kind === 'books' ? entity.readers?.map(u => u.id) : entity.participants.map(p => p.user.id);
     for (const id of new Set(ids)) {
       const counts = current.get(id) ?? {events:0,challenges:0,teams:0,books:0};
-      if (kind === 'teams' && entity.status === 'active') activeMembers.add(id);
       counts[kind]++;
       current.set(id,counts);
     }
@@ -101,7 +100,7 @@ function memberRow(index: ReturnType<typeof memberIndex>, user: User, range: Ana
   const period = ownActivities.filter(activity => inRange(activity.createdAt, range));
   const { id, publicId, name, firstName, lastName, callsign, initials, color, role, joinedAt, location } = user;
   return {
-    user: { hasActiveTeam:index.activeMembers.has(id), id, publicId, name, firstName, lastName, callsign, initials, color, role, joinedAt, location },
+    user: { hasActiveTeam:index.activeMembers.has(id), isTeamLeader:index.activeMembers.get(id) ?? false, id, publicId, name, firstName, lastName, callsign, initials, color, role, joinedAt, location },
     period: {
       actions: period.length,
       activeDays: new Set(period.map(activity => utcDay(activity.createdAt))).size,

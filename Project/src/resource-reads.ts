@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 import type { Activity, Entity, Resource, TeamChallengeSummary, User } from './shared/contracts.js';
-import { filtered, hydrateUser, paginate, type Query } from './domain.js';
+import { filtered, hydrateUser, profileWithMemberships, paginate, type Query } from './domain.js';
 import { emptyState } from './repository.js';
 import { notFound } from './errors.js';
 import { activityView } from './activity-view.js';
@@ -18,20 +18,26 @@ export function entityCard(entity: Entity) {
 
 export function userCard(user: User, showAccess = false, telegramLinked?: boolean) {
   const { id, publicId, role, name, firstName, lastName, callsign, initials, color, bio, location, tags } = user;
-  return { id, publicId, role, name, firstName, lastName, callsign, hasActiveTeam: user.hasActiveTeam ?? !!user.activeTeams?.length,
+  return { id, publicId, role, name, firstName, lastName, callsign, hasActiveTeam: user.hasActiveTeam ?? !!user.activeTeams?.length, isTeamLeader: user.isTeamLeader,
     initials, color, bio, location, tags, ...(showAccess && user.access && { access:user.access }),
     ...(telegramLinked !== undefined && { telegramLinked }), stats: { events: user.stats.events } };
 }
 
 // Uncorrelated membership set, shared by all profiles in a result page.
-export const activeTeamUserIds = `SELECT member#>>'{user,id}' FROM klan_entities team,
+const activeTeamUserIds = `SELECT member#>>'{user,id}' FROM klan_entities team,
   jsonb_array_elements(team.detail->'participants') member WHERE team.kind='teams' AND team.card->>'status'='active'`;
+
+export const activeTeamLeaderIds = activeTeamUserIds + " AND member->>'teamRole' IN ('captain','deputy')";
+export function membershipColumns(id: 'u.id' | 'id') {
+  return `${id} IN (${activeTeamUserIds}) AS "hasActiveTeam", ${id} IN (${activeTeamLeaderIds}) AS "isTeamLeader"`;
+}
 
 export const entityCardSelect = 'SELECT e.id,e.card FROM klan_entities e';
 
 type Page = Pick<Query, 'page' | 'limit'>;
 const meta = (q: Page, total: number) => ({ page: q.page, limit: q.limit, total, pages: Math.max(1, Math.ceil(total / q.limit)) });
-const publicProfile = "data - ARRAY['historicalImport','communityImport','importProvenance']";
+const publicProfile = `(data - ARRAY['historicalImport','communityImport','importProvenance'])
+  || jsonb_build_object('isTeamLeader', id IN (${activeTeamLeaderIds}))`;
 const visible = (drafts: boolean) => drafts ? 'TRUE' : "card->>'status' IS DISTINCT FROM 'draft'";
 
 async function memberships(db: PoolClient, users: User[], drafts: boolean, cards: boolean) {
@@ -45,8 +51,7 @@ async function memberships(db: PoolClient, users: User[], drafts: boolean, cards
       AND e.data @> jsonb_build_object('participants',jsonb_build_array(jsonb_build_object('user',jsonb_build_object('id',u.id)))))
       ${cards ? '' : "OR (e.kind='books' AND e.data @> jsonb_build_object('readers',jsonb_build_array(jsonb_build_object('id',u.id))))"})
     WHERE ${visible(drafts)} ORDER BY e.id`, [users.map(u => u.id)]);
-  const state = emptyState();
-  const profiles = new Map(users.map(user => [user.id, hydrateUser(state, user)]));
+  const profiles = new Map(users.map(user => [user.id, profileWithMemberships(user, [], { events:0, challenges:0, books:0 })]));
   for (const r of found.rows) {
     const u = profiles.get(r.id)!;
     if (r.kind === 'teams') u.activeTeams!.push({ id: r.entity, publicId: r.publicId, title: r.title, description: r.description, memberCount: r.members });
@@ -62,8 +67,8 @@ export function compactDetail(entity: Entity, users: Map<string, User>, teams: M
     for (const team of teams.values()) teamRefs.set(team.id, {index:teamRefs.size,team});
   }
   function displayUser(u: User) {
-    const { id, publicId, name, initials, color, role, username, firstName, lastName, callsign, hasActiveTeam, location } = u;
-    return { id, publicId, name, initials, color, role, username, firstName, lastName, callsign, hasActiveTeam, location };
+    const { id, publicId, name, initials, color, role, username, firstName, lastName, callsign, hasActiveTeam, isTeamLeader, location } = u;
+    return { id, publicId, name, initials, color, role, username, firstName, lastName, callsign, hasActiveTeam, isTeamLeader, location };
   }
   function person(u: User) {
     let ref = people.get(u.id);
@@ -182,7 +187,7 @@ async function hydrateDetails(db: PoolClient, documents: StoredDetail[], drafts:
   const allTeams = compact && documents.some(e => e.type === 'challenges');
   const teams = allTeams || teamIds.size ? (await db.query(`SELECT id,card->>'title' AS title,(card->>'publicId')::float8 AS "publicId"
     FROM klan_entities WHERE kind='teams' AND ${visible(drafts)} ${allTeams ? '' : 'AND id=ANY($1)'} ORDER BY id`, allTeams ? [] : [[...teamIds]])).rows : [];
-  const fields = compact ? `SELECT u.id, u.id IN (${activeTeamUserIds}) AS "hasActiveTeam", p.* FROM klan_users u, jsonb_to_record(u.data)
+  const fields = compact ? `SELECT u.id, ${membershipColumns('u.id')}, p.* FROM klan_users u, jsonb_to_record(u.data)
     p("publicId" float8,name text,initials text,color text,role text,username text,"firstName" text,"lastName" text,callsign text,location jsonb) WHERE u.id=ANY($1)` :
     `SELECT ${publicProfile} AS profile FROM klan_users WHERE id=ANY($1)`;
   const rows = ids.size ? (await db.query(fields, [[...ids]])).rows : [];
@@ -235,7 +240,7 @@ export async function readList(db: PoolClient, resource: Resource, q: Query, dra
   if (!ids.length) return { data: [], meta: pageMeta };
   if (users) {
     const binding = adminMembers ? `(id IN (${telegramMemberIdsSql})) IS TRUE AS "telegramLinked",` : '';
-    const fields = cards ? `SELECT id,id IN (${activeTeamUserIds}) AS "hasActiveTeam",${binding}p.* FROM klan_users, jsonb_to_record(data) p("publicId" float8,role text,name text,"firstName" text,"lastName" text,callsign text,initials text,color text,bio text,location jsonb,tags jsonb${drafts ? ',access jsonb' : ''}) WHERE id=ANY($1)` :
+    const fields = cards ? `SELECT id,${membershipColumns('id')},${binding}p.* FROM klan_users, jsonb_to_record(data) p("publicId" float8,role text,name text,"firstName" text,"lastName" text,callsign text,initials text,color text,bio text,location jsonb,tags jsonb${drafts ? ',access jsonb' : ''}) WHERE id=ANY($1)` :
       `SELECT ${publicProfile} AS profile FROM klan_users WHERE id=ANY($1)`;
     const rows = (await db.query(fields,[ids])).rows;
     const profiles = await memberships(db, rows.map(r => cards ? r : r.profile), drafts, cards);
@@ -260,7 +265,7 @@ export async function readList(db: PoolClient, resource: Resource, q: Query, dra
 export const activityTargetUserJoin = " LEFT JOIN klan_users target_user ON split_part(a.data#>>'{target,path}','/',2)='users' AND (target_user.id=split_part(a.data#>>'{target,path}','/',3) OR target_user.data->>'publicId'=split_part(a.data#>>'{target,path}','/',3))";
 export function activityIdentitySql(alias: 'actor' | 'target_user') {
   return `(SELECT jsonb_strip_nulls(to_jsonb(identity) || jsonb_build_object('id',${alias}.id,
-    'hasActiveTeam',${alias}.id IN (${activeTeamUserIds})))
+    'hasActiveTeam',${alias}.id IN (${activeTeamUserIds}), 'isTeamLeader',${alias}.id IN (${activeTeamLeaderIds})))
     FROM jsonb_to_record(${alias}.data) identity("publicId" float8,name text,"firstName" text,"lastName" text,callsign text,initials text,color text)
     WHERE ${alias}.id IS NOT NULL)`;
 }

@@ -1,12 +1,12 @@
 import type { PoolClient } from 'pg';
 import type { ChallengePodium, Entity, Statistics, User, UserIdentity } from './shared/contracts.js';
 import type { SearchUser } from './domain.js';
-import { activeTeamUserIds } from './resource-reads.js';
+import { membershipColumns } from './resource-reads.js';
 import { profileEntryText } from './shared/profile-entries.js';
 import { publicIdentity } from './activity-view.js';
 export { publicIdentity } from './activity-view.js';
 
-export type MapUser = SearchUser & Pick<User, 'publicId' | 'initials' | 'color' | 'firstName' | 'lastName' | 'hasActiveTeam'>;
+export type MapUser = SearchUser & Pick<User, 'publicId' | 'initials' | 'color' | 'firstName' | 'lastName' | 'hasActiveTeam' | 'isTeamLeader'>;
 type StatisticsUser = Pick<User, 'tags' | 'achievements'> & { city: string };
 
 export function rankingCandidates(entities: Entity[], now: Date) {
@@ -108,7 +108,7 @@ export function statistics(users: StatisticsUser[], teams: Statistics['teams'], 
 }
 
 export async function readStatistics(db: PoolClient, includeDrafts: boolean): Promise<Statistics> {
-  const users = await db.query<StatisticsUser & UserIdentity>(`SELECT u.id,p.*, u.id IN (${activeTeamUserIds}) AS "hasActiveTeam",
+  const users = await db.query<StatisticsUser & UserIdentity>(`SELECT u.id,p.*, ${membershipColumns('u.id')},
     u.data#>>'{location,city}' AS city FROM klan_users u, jsonb_to_record(u.data)
     p(tags jsonb,achievements jsonb,name text,"publicId" float8,"firstName" text,"lastName" text,callsign text,initials text,color text) ORDER BY u.id`);
   const teams = await db.query<Statistics['teams'][number] & {status:string}>(`SELECT id, card->>'status' AS status, (card->>'publicId')::double precision AS "publicId", card->>'title' AS title,

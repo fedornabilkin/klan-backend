@@ -13,6 +13,7 @@ export interface User {
   clanJoinedOn?: string | null;
   callsign?: string;
   hasActiveTeam?: boolean;
+  isTeamLeader?: boolean;
   /** Returned only in the administrator's member list. */
   telegramLinked?: boolean;
   activeTeams?: ProfileTeamSummary[];
@@ -50,7 +51,7 @@ export interface Entity {
   pendingResults?: ChallengePendingResult[];
   readers?: User[]; capacity?: number | null; organizer?: EventOrganizer | null; organizerUser?: User;
 }
-export type UserIdentity = Pick<User, 'id' | 'publicId' | 'name' | 'firstName' | 'lastName' | 'callsign' | 'initials' | 'color' | 'hasActiveTeam'>;
+export type UserIdentity = Pick<User, 'id' | 'publicId' | 'name' | 'firstName' | 'lastName' | 'callsign' | 'initials' | 'color' | 'hasActiveTeam' | 'isTeamLeader'>;
 export interface Activity { id: string; actor: UserIdentity & Pick<User, 'role'>; action: string; target?: { title: string; path: string; user?: UserIdentity }; createdAt: string }
 export interface ListMeta { page: number; limit: number; total: number; pages: number }
 export interface ListResponse<T> { data: T[]; meta: ListMeta }

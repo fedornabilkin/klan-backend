@@ -1,3 +1,4 @@
+import { teamTags } from './team-tags.js';
 import { challengeDay } from './shared/challenge-dates.js';
 import { assignPublicIds } from './user-ids.js';
 import { randomUUID } from 'node:crypto';
@@ -109,7 +110,9 @@ export function profileWithMemberships(user: User, activeTeams: NonNullable<User
 export function hydrateUser(state: DatabaseState, user: User): User {
   const teams = state.entities.filter(team => team.type === 'teams' && team.status === 'active' && team.participants.some(participant => participant.user.id === user.id))
     .map(team => ({ id: team.id, ...(team.publicId && { publicId: team.publicId }), title: team.title, description: team.description, memberCount: new Set(team.participants.map(participant => participant.user.id)).size }));
-  return profileWithMemberships(user, teams, {
+  const isTeamLeader = state.entities.some(team => team.type === 'teams' && team.status === 'active'
+    && team.participants.some(p => p.user.id === user.id && (p.teamRole === 'captain' || p.teamRole === 'deputy')));
+  return profileWithMemberships({ ...user, isTeamLeader }, teams, {
     events: state.entities.filter(e => e.type === 'events' && e.participants.some(p => p.user.id === user.id)).length,
     challenges: state.entities.filter(e => e.type === 'challenges' && e.participants.some(p => p.user.id === user.id)).length,
     books: state.entities.filter(e => e.type === 'books' && e.readers?.some(reader => reader.id === user.id)).length,
@@ -129,6 +132,10 @@ export function hydrateEntity(state: DatabaseState, entity: Entity): Entity {
   };
   const { historicalImport: _historicalImport, ...publicEntity } = entity as Entity & { historicalImport?: unknown };
   const organizer = entity.organizer && 'userId' in entity.organizer ? usersById.get(entity.organizer.userId) : undefined;
+  if (entity.type === 'teams') {
+    publicEntity.category = '';
+    publicEntity.tags = teamTags(entity, usersById);
+  }
   return { ...publicEntity, organizerUser: organizer && getUser(organizer), participants: entity.participants.map(p => ({ ...p, user: getUser(p.user), team: p.team ? { id: p.team.id, title: state.entities.find(e => e.id === p.team?.id)?.title ?? p.team.title } : undefined })),
     author: entity.author ? getUser(entity.author) : undefined,
     readers: entity.readers?.map(getUser), results: entity.results?.map(result => ({ ...result, user: getUser(result.user) })),
@@ -153,14 +160,20 @@ export function visibleState(state: DatabaseState, actor: User): DatabaseState {
   const draftPaths = new Set(state.entities.filter(entity => entity.status === 'draft').flatMap(entity => [`/${entity.type}/${entity.id}`,`/${entity.type}/${entity.publicId}`]));
   return { ...state, entities: state.entities.filter(entity => entity.status !== 'draft'), activities: state.activities.filter(activity => !activity.target || !draftPaths.has(activity.target.path)) };
 }
-export function activeTeamMembers(entities: Entity[]): Set<string> {
-  return new Set(entities.filter(e => e.type === 'teams' && e.status === 'active')
-    .flatMap(team => team.participants.map(p => p.user.id)));
+export function activeTeamMembers(entities: Entity[]) {
+  const members = new Map<string, boolean>();
+  for (const team of entities) {
+    if (team.type !== 'teams' || team.status !== 'active') continue;
+    for (const {user, teamRole} of team.participants) {
+      members.set(user.id, members.get(user.id) || teamRole === 'captain' || teamRole === 'deputy');
+    }
+  }
+  return members;
 }
 
 function activityIdentity(state: DatabaseState, user: Activity['actor'] | User) {
-  const hasActiveTeam = state.entities.some(e => e.type === 'teams' && e.status === 'active' && e.participants.some(p => p.user.id === user.id));
-  return publicIdentity(user, hasActiveTeam);
+  const members = activeTeamMembers(state.entities);
+  return publicIdentity(user, members.has(user.id), members.get(user.id) ?? false);
 }
 export function publicActivity(state: DatabaseState, snapshot: Activity): Activity {
   const activity = activityView(snapshot);
@@ -292,11 +305,17 @@ function validateEntity(state: DatabaseState, entity: Entity, original?: Entity)
   if (entity.type === 'challenges' && (entity.results?.length || entity.pendingResults?.length) && original && (entity.category !== original.category || entity.goal?.unit !== original.goal?.unit)) throw new HttpError(409, 'CHALLENGE_METRIC_LOCKED', 'Нельзя менять тип или единицу измерения челленджа после добавления результатов');
   if (entity.type === 'challenges' && entity.category === 'attendance' && entity.results?.some(result => ![0, 1].includes(result.value))) throw new HttpError(409, 'INVALID_ATTENDANCE_RESULTS', 'Существующие результаты несовместимы с отметкой посещения');
 }
+// Old clients may send the team's read-only fields back, including more than 30 aggregated tags.
+function entityInput(resource: Entity['type'], input: unknown) {
+  if (resource !== 'teams' || !input || typeof input !== 'object' || Array.isArray(input)) return input;
+  const { tags, category, ...editable } = input as Record<string, unknown>;
+  return editable;
+}
 export function createEntity(state: DatabaseState, resource: Entity['type'], input: unknown, actor: User): Entity {
   if (resource !== 'feedback' && resource !== 'books') requireCapability(actor, 'content.manage');
   const bookSchema = hasCapability(actor, 'content.manage') ? bookCreateSchema : memberBookSchema;
   const createSchema = resource === 'feedback' ? feedbackCreateSchema : resource === 'books' ? bookSchema : entitySchema;
-  const values: z.infer<typeof entitySchema> = createSchema.parse(input);
+  const values: z.infer<typeof entitySchema> = createSchema.parse(entityInput(resource, input));
   if (resource === 'books' && values.status !== 'published') requireCapability(actor, 'content.manage');
   if (resource === 'feedback') values.status = 'open';
   const entity: Entity = { ...values, id: randomUUID(), type: resource, createdAt: new Date().toISOString(), participants: [], author: actor, tags: canonicalTags(state, values.tags) };
@@ -314,7 +333,7 @@ export function editEntity(state: DatabaseState, resource: Entity['type'], id: s
   const original = getEntity(state, resource, id);
   if (original.status === 'draft' && !hasCapability(actor, 'content.manage')) throw notFound();
   if (!(resource === 'feedback' && original.author?.id === actor.id)) requireCapability(actor, 'content.manage');
-  const values = (resource === 'books' ? bookPatchSchema : entityPatchSchema).parse(input);
+  const values = (resource === 'books' ? bookPatchSchema : entityPatchSchema).parse(entityInput(resource, input));
   if (resource === 'feedback' && values.status !== undefined) requireAdmin(actor);
   if (values.tags) values.tags = canonicalTags(state, values.tags);
   if (resource === 'challenges' && values.goal) values.goal.scope = 'participant';

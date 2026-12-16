@@ -22,7 +22,7 @@ function settingsView(state: DatabaseState, config: Config) {
   const policy = state.accessSettings.site;
   const ids = new Set(policy?.adminIds);
   const active = activeTeamMembers(state.entities);
-  const admins = state.users.filter(user => ids.has(user.id)).map(user => publicIdentity(user, active.has(user.id)));
+  const admins = state.users.filter(user => ids.has(user.id)).map(user => publicIdentity(user, active.has(user.id), active.get(user.id) ?? false));
   const groups = policy?.groups ?? (config.telegramGroupMembershipRequired !== false ? config.telegramGroups.map(id => ({id, title:id})) : []);
   return { revision: policy?.revision ?? null, membersOnly: policy?.membersOnly ?? config.telegramGroupMembershipRequired !== false, admins, groups };
 }
