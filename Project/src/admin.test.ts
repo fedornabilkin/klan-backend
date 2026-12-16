@@ -122,9 +122,17 @@ test('catalog and analytics HTTP routes enforce group capabilities and preserve 
   assert.equal((await fetch(base + '/admin/users?missing=telegram')).status, 401);
   for (const role of [1, 2]) assert.equal((await request('/admin/users?missing=telegram', role)).status, 403);
   assert.equal((await request('/admin/users?missing=unknown', 0)).status, 400);
+  const memberCards = await (await request('/admin/users?limit=100', 0)).json();
+  assert.equal(memberCards.data.find((u: {id:string}) => u.id === 'user-2').telegramLinked, true);
+  assert.equal(memberCards.data.find((u: {id:string}) => u.id === 'user-4').telegramLinked, false);
+  for (const role of [0, 1, 2]) {
+    const regular = await (await request('/users?view=cards&limit=100', role)).json();
+    assert.ok(regular.data.every((u: object) => !('telegramLinked' in u)));
+  }
   const unlinked = await (await request('/admin/users?missing=telegram&limit=2&page=2', 0)).json();
   assert.equal(unlinked.meta.total, 21);
   assert.equal(unlinked.data.length, 2);
+  assert.ok(unlinked.data.every((u: { telegramLinked:boolean }) => u.telegramLinked === false));
   assert.ok(unlinked.data.every((u: { id: string }) => !['user-1', 'user-2', 'user-3'].includes(u.id)));
   const otherTeam = await repo.read(s => s.entities.find(e => e.type === 'teams' && e.status === 'active' && !e.participants.some(p => p.user.id === 'user-2'))!.id);
   assert.equal((await request(`/teams/${otherTeam}/join`, 1, 'DELETE')).status, 200);

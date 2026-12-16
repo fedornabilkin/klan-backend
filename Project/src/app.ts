@@ -342,10 +342,11 @@ export function createApp(repo: Repository, config: Config, broadcast: Broadcast
     res.setHeader('Cache-Control', 'private, no-store');
     const missing = missingMemberFields.parse(req.query.missing);
     const params = query(req);
-    if (repo.list) return res.json(await repo.list('users', params, true, true, missing));
+    if (repo.list) return res.json(await repo.list('users', params, true, true, { missing }));
     res.json(await repo.read(state => {
       const page = paginate(filtered(membersMissing(state, missing), params), params);
-      return { ...page, data: page.data.map(user => userCard(hydrateUser(state, user), true)) };
+      const linked = new Set(Object.values(state.telegramUsers));
+      return { ...page, data: page.data.map(user => userCard(hydrateUser(state, user), true, linked.has(user.id))) };
     }));
   });
   const withLikes = async <T extends {id: string}>(rows: T[], viewer: string) => {

@@ -13,6 +13,8 @@ export interface User {
   clanJoinedOn?: string | null;
   callsign?: string;
   hasActiveTeam?: boolean;
+  /** Returned only in the administrator's member list. */
+  telegramLinked?: boolean;
   activeTeams?: ProfileTeamSummary[];
   publicId?: number;
   access?: AccessSummary;

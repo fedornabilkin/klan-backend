@@ -9,7 +9,7 @@ import { cardProjection, readProjections } from './read-projections.js';
 import { starterBooks } from './starter-books.js';
 import { activeTeamUserIds, entityCardSelect, readList, readDetail, readActivity } from './resource-reads.js';
 import type { Query } from './domain.js';
-import type { MissingMemberField } from './admin-member-filters.js';
+import type { AdminMemberList } from './admin-member-filters.js';
 import type { LikeSummary, ListResponse, Resource } from './shared/contracts.js';
 import { likeTables, readLikeSummaries, writeLike, type LikeChange, type LikeRow } from './entity-likes.js';
 import type { ProfileChoice, ProfileClaim, TelegramProfile } from './telegram-profiles.js';
@@ -64,7 +64,7 @@ export interface Repository {
   touchSessions?(activity: ReadonlyMap<string, number>, ttl: number): Promise<void>;
   authRequest?(id: string): Promise<DatabaseState['authRequests'][string] | undefined>;
   readPage?<T>(page: CommunityPage, fn: (state: DatabaseState) => T, at: Date): Promise<T>;
-  list?(resource: Resource, query: Query, drafts: boolean, cards: boolean, missing?: MissingMemberField[]): Promise<ListResponse<{id: string}>>;
+  list?(resource: Resource, query: Query, drafts: boolean, cards: boolean, adminMembers?: AdminMemberList): Promise<ListResponse<{id: string}>>;
   exportProfile?(id: string): Promise<User>;
   detail?(resource: Resource, id: string, drafts: boolean, compact: boolean): Promise<{id: string}>;
   activity?(query: Pick<Query,'page'|'limit'>, drafts: boolean): Promise<unknown>;
@@ -267,8 +267,8 @@ export class PostgresRepository implements Repository {
         initials text, color text) ORDER BY u.id`);
     return result.rows;
   }
-  list(resource: Resource, q: Query, drafts: boolean, cards: boolean, missing?: MissingMemberField[]) {
-    return this.snapshot(db => readList(db, resource, q, drafts, cards, missing));
+  list(resource: Resource, q: Query, drafts: boolean, cards: boolean, adminMembers?: AdminMemberList) {
+    return this.snapshot(db => readList(db, resource, q, drafts, cards, adminMembers));
   }
   async exportProfile(id: string) {
     const row = await this.pool.query(`SELECT data - ARRAY['communityImport','historicalImport','importProvenance','access','stats','activeTeams','role','joinedAt','initials','color','publicId']

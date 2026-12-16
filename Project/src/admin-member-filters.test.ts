@@ -26,6 +26,7 @@ function fixture() {
   pending.facts = [{id:'f',text:'Факт о себе',date:null}];
   former.achievements = ['Достижение из архива'];
   state.telegramUsers['123456'] = filled.id;
+  delete filled.username;
   state.sessions.old = {userId: past.id, expiresAt:'2020-01-01T00:00:00Z'};
   state.activities = [
     { ...seed.activities[0]!, actor: filled, action: 'вошёл в сообщество' },
@@ -79,14 +80,20 @@ test('PostgreSQL returns the same filtered pages, even for empty pages and compo
       for (const row of state.teamExclusions) await db.query('INSERT INTO pg_temp.klan_team_exclusions VALUES($1)', [row]);
       for (const kind of ['telegramUsers','sessions'] as const) for (const value of Object.values(state[kind]))
         await db.query('INSERT INTO pg_temp.klan_auth VALUES($1,$2)', [kind,JSON.stringify(value)]);
+      const all = await readList(db,'users',querySchema.parse({}),true,true,{ missing:[] });
+      assert.equal(all.data.find(u => u.id === 'filled')?.telegramLinked, true);
+      assert.equal(all.data.find(u => u.id === 'empty')?.telegramLinked, false);
+      const regular = await readList(db,'users',querySchema.parse({}),true,true);
+      assert.ok(regular.data.every(u => !('telegramLinked' in u)));
       for (const missing of [...fields.map(field => [field]), fields]) {
-        const page = await readList(db,'users',querySchema.parse({limit:2,page:2}),true,true,missing);
+        const page = await readList(db,'users',querySchema.parse({limit:2,page:2}),true,true,{ missing });
         const ids = membersMissing(state,missing).map(user => user.id).sort();
         assert.equal(page.meta.total,ids.length);
         assert.deepEqual(page.data.map(u => u.id),ids.slice(2,4));
       }
-      const searched = await readList(db,'users',querySchema.parse({q:'участник ZERO',sort:'name'}),true,true,fields);
+      const searched = await readList(db,'users',querySchema.parse({q:'участник ZERO',sort:'name'}),true,true,{ missing:fields });
       assert.deepEqual(searched.data.map(u => u.id),['zero']);
+      assert.equal(searched.data[0]?.telegramLinked, false);
     } finally {
       try { await db.query('ROLLBACK'); } finally { db.release(); await pool.end(); }
     }

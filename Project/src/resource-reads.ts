@@ -4,7 +4,7 @@ import { filtered, hydrateUser, paginate, type Query } from './domain.js';
 import { emptyState } from './repository.js';
 import { notFound } from './errors.js';
 import { activityView } from './activity-view.js';
-import { missingMembersSql, type MissingMemberField } from './admin-member-filters.js';
+import { missingMembersSql, telegramMemberIdsSql, type AdminMemberList } from './admin-member-filters.js';
 
 export function entityCard(entity: Entity) {
   const { id, publicId, type, title, status, category, tags, createdAt, location, schedule, goal } = entity;
@@ -16,9 +16,11 @@ export function entityCard(entity: Entity) {
     participantCount: entity.participantCount ?? entity.participants.length, readerCount: entity.readerCount ?? entity.readers?.length ?? 0 };
 }
 
-export function userCard(user: User, showAccess = false) {
+export function userCard(user: User, showAccess = false, telegramLinked?: boolean) {
   const { id, publicId, role, name, firstName, lastName, callsign, initials, color, bio, location, tags } = user;
-  return { id, publicId, role, name, firstName, lastName, callsign, hasActiveTeam: user.hasActiveTeam ?? !!user.activeTeams?.length, initials, color, bio, location, tags, ...(showAccess && user.access && { access:user.access }), stats: { events: user.stats.events } };
+  return { id, publicId, role, name, firstName, lastName, callsign, hasActiveTeam: user.hasActiveTeam ?? !!user.activeTeams?.length,
+    initials, color, bio, location, tags, ...(showAccess && user.access && { access:user.access }),
+    ...(telegramLinked !== undefined && { telegramLinked }), stats: { events: user.stats.events } };
 }
 
 // Uncorrelated membership set, shared by all profiles in a result page.
@@ -201,7 +203,8 @@ async function hydrateDetails(db: PoolClient, documents: StoredDetail[], drafts:
     author: entity.author && fallback(entity.author), results: entity.results?.map(withUser), pendingResults: entity.pendingResults?.map(withUser) }));
 }
 
-export async function readList(db: PoolClient, resource: Resource, q: Query, drafts: boolean, cards: boolean, missing: MissingMemberField[] = []) {
+export async function readList(db: PoolClient, resource: Resource, q: Query, drafts: boolean, cards: boolean, adminMembers?: AdminMemberList) {
+  const missing = adminMembers?.missing ?? [];
   const users = resource === 'users';
   const table = users ? 'klan_users' : 'klan_entities';
   const args = users ? [] : [resource];
@@ -231,11 +234,12 @@ export async function readList(db: PoolClient, resource: Resource, q: Query, dra
   const pageMeta = meta({page:q.page,limit:q.limit},total);
   if (!ids.length) return { data: [], meta: pageMeta };
   if (users) {
-    const fields = cards ? `SELECT id,id IN (${activeTeamUserIds}) AS "hasActiveTeam",p.* FROM klan_users, jsonb_to_record(data) p("publicId" float8,role text,name text,"firstName" text,"lastName" text,callsign text,initials text,color text,bio text,location jsonb,tags jsonb${drafts ? ',access jsonb' : ''}) WHERE id=ANY($1)` :
+    const binding = adminMembers ? `(id IN (${telegramMemberIdsSql})) IS TRUE AS "telegramLinked",` : '';
+    const fields = cards ? `SELECT id,id IN (${activeTeamUserIds}) AS "hasActiveTeam",${binding}p.* FROM klan_users, jsonb_to_record(data) p("publicId" float8,role text,name text,"firstName" text,"lastName" text,callsign text,initials text,color text,bio text,location jsonb,tags jsonb${drafts ? ',access jsonb' : ''}) WHERE id=ANY($1)` :
       `SELECT ${publicProfile} AS profile FROM klan_users WHERE id=ANY($1)`;
     const rows = (await db.query(fields,[ids])).rows;
     const profiles = await memberships(db, rows.map(r => cards ? r : r.profile), drafts, cards);
-    const byId = new Map(profiles.map(u => [u.id, cards ? userCard(u,drafts) : u]));
+    const byId = new Map(profiles.map(u => [u.id, cards ? userCard(u, drafts, adminMembers ? u.telegramLinked : undefined) : u]));
     return { data: ids.map(id => byId.get(id)), meta: pageMeta };
   }
   if (cards) {

@@ -6,6 +6,7 @@ import { profileEntryText } from './shared/profile-entries.js';
 
 const filterNames = ['telegram', 'login', 'city', 'tags', 'bio', 'facts', 'achievements', 'teams', 'results'] as const;
 export type MissingMemberField = typeof filterNames[number];
+export interface AdminMemberList { missing: MissingMemberField[] }
 export const missingMemberFields = z.string().max(160).default('').transform(value => value ? value.split(',') : [])
   .pipe(z.array(z.enum(filterNames)).max(filterNames.length)).transform(values => [...new Set(values)]);
 
@@ -62,8 +63,9 @@ function noEntry(field: 'facts' | 'achievements') {
   return `NOT EXISTS (SELECT FROM jsonb_array_elements(nullif(klan_users.data->'${field}','null')) entry
     WHERE ${text} ~ '[^[:space:]]' ${field === 'facts' ? `AND ${text} NOT LIKE '${importedFactPrefix}%'` : ''})`;
 }
+export const telegramMemberIdsSql = "SELECT data#>>'{}' FROM klan_auth WHERE kind='telegramUsers'";
 const conditions: Record<MissingMemberField, string> = {
-  telegram: withoutUsers("SELECT data#>>'{}' FROM klan_auth WHERE kind='telegramUsers'"),
+  telegram: withoutUsers(telegramMemberIdsSql),
   login: withoutUsers(`SELECT data->>'userId' FROM klan_auth WHERE kind='sessions'
     UNION ALL SELECT data#>>'{actor,id}' FROM klan_activities WHERE data->>'action' IN ('зашел','вышел','вошёл в сообщество','вышел из сообщества')`),
   city: "coalesce(klan_users.data#>>'{location,city}', '') !~ '[^[:space:]]'",
