@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { json, Router, type Request, type RequestHandler, type Response } from 'express';
 import type { Activity, User } from './shared/contracts.js';
@@ -10,8 +10,9 @@ import { HttpError } from './errors.js';
 import { addActivity, hydrateUser, publicActivity } from './domain.js';
 import { accessForLevel, resolveTelegramAccess } from './access.js';
 import type { AccessSummary } from './shared/access.js';
-import { bindDeploymentAdmin, isDeploymentAdmin } from './deployment-admins.js';
-import { allocateUserPublicId } from './user-ids.js';
+import { isDeploymentAdmin } from './deployment-admins.js';
+import { resolveTelegramProfile, selectTelegramProfile } from './telegram-profiles.js';
+import { z } from 'zod';
 import type { TelegramMethod } from './bot-channel.js';
 import type { SiteAccess } from './access-settings.js';
 
@@ -226,13 +227,16 @@ export function createAuth(
     catch { console.warn('Authentication activity could not be broadcast.'); }
   }
 
-  async function issueSession(req: Request, res: Response, user: User, source: 'demo' | 'telegram' = 'telegram', revision?: string): Promise<void> {
+  async function issueSession(req: Request, res: Response, user: User, source: 'demo' | 'telegram' = 'telegram', revision?: string, telegramId?: string): Promise<void> {
     const token = randomBytes(32).toString('hex');
     const previous = cookieKey(req.headers.cookie);
     const device = deviceInfo(req.get('user-agent'), req.ip);
     await activity.flushDue();
     const loginActivity = await repo.write((state) => {
-      if (source === 'telegram') checkPolicy(state, revision);
+      if (source === 'telegram') {
+        checkPolicy(state, revision);
+        if (!telegramId || state.telegramUsers[telegramId] !== user.id) throw failure(409, 'LOGIN_CHANGED', 'Привязка изменилась. Начните вход заново.');
+      }
       const timestamp = now();
       for (const [key, session] of Object.entries(state.sessions)) {
         if (!sessionIsLive(session, timestamp)) delete state.sessions[key];
@@ -316,7 +320,7 @@ export function createAuth(
       const expiresAt = new Date(created + authLifetimeMs).toISOString();
       await repo.write((state) => {
         for (const [key, request] of Object.entries(state.authRequests)) {
-          if (Date.parse(request.expiresAt) <= now()) delete state.authRequests[key];
+          if (Date.parse(request.claim?.until ?? request.expiresAt) <= now()) delete state.authRequests[key];
         }
         state.authRequests[id] = {
           browserHash: hashToken(browserToken), expiresAt, status: 'pending', displayCode,
@@ -329,56 +333,73 @@ export function createAuth(
   });
 
   const lookupRequest = (id: string) => repo.authRequest ? repo.authRequest(id) : repo.read(state => state.authRequests[id]);
+  function browserRequest(req: Request) {
+    const id = String(req.params.id);
+    const token = readCookie(req.headers.cookie, browserCookie);
+    if (!/^[a-f0-9]{48}$/.test(id) || !token || !/^[a-f0-9]{64}$/.test(token)) {
+      throw failure(400, 'INVALID_LOGIN', 'Откройте вход в этом браузере заново.');
+    }
+    const hash = hashToken(token);
+    function status(request?: DatabaseState['authRequests'][string]) {
+      if (!request || Date.parse(request.expiresAt) <= now()) return 'expired' as const;
+      if (!equalHash(request.browserHash, hash)) throw failure(403, 'BROWSER_MISMATCH', 'Запрос входа принадлежит другому браузеру.');
+      return request.status;
+    }
+    return { id, status };
+  }
+
+  router.post('/telegram/profile/:id', loginBody, async (req, res) => {
+    const { id,status } = browserRequest(req);
+    const { publicId } = z.strictObject({ publicId:z.number().int().positive().nullable() }).parse(req.body);
+    const { request, policy } = await repo.read(state => ({request:state.authRequests[id], policy:state.accessSettings.site}));
+    if (status(request) !== 'choose' || !request?.telegramId) throw failure(409,'LOGIN_CHANGED','Начните вход заново.');
+    const access = await telegramAccess(request.telegramId, undefined, policy, true);
+    if (!access) throw failure(403,'ACCESS_DENIED','Не удалось подтвердить доступ к Клану.');
+    await repo.write(state => {
+      const current = state.authRequests[id];
+      if (status(current) !== 'choose' || current?.telegramId !== request.telegramId) throw failure(409,'LOGIN_CHANGED','Начните вход заново.');
+      checkPolicy(state,policy?.revision);
+      selectTelegramProfile(state,current,publicId,access,now());
+    });
+    res.sendStatus(204);
+  });
+
   router.get('/telegram/status/:id', async (req, res, next) => {
     try {
-      const id = String(req.params.id);
-      const browserToken = readCookie(req.headers.cookie, browserCookie);
-      if (!/^[a-f0-9]{48}$/.test(id) || !browserToken || !/^[a-f0-9]{64}$/.test(browserToken)) {
-        throw failure(400, 'INVALID_LOGIN', 'Откройте вход в этом браузере заново.');
-      }
-      const browserHash = hashToken(browserToken);
-      function status(request?: DatabaseState['authRequests'][string]) {
-        if (!request || Date.parse(request.expiresAt) <= now()) return 'expired' as const;
-        if (!equalHash(request.browserHash, browserHash)) {
-          throw failure(403, 'BROWSER_MISMATCH', 'Запрос входа принадлежит другому браузеру.');
-        }
-        if (request.status === 'denied' || request.status === 'rejected') return request.status;
-        if (request.status !== 'approved' || !request.userId) return 'pending' as const;
-        return 'approved' as const;
-      }
-      const current = status(await lookupRequest(id));
+      const { id,status } = browserRequest(req);
+      const login = await lookupRequest(id);
+      const current = status(login);
       if (current !== 'approved') {
-        res.json({ data: { status: current } });
+        res.json({ data: { status:current, ...(current === 'choose' && {choice:login?.choice}),
+          ...(current === 'review' && {reference:login?.reference}) } });
         return;
       }
       const approvedUser = await repo.write((state) => {
         const request = state.authRequests[id];
         const current = status(request);
-        if (current === 'expired') delete state.authRequests[id];
+        if (current === 'expired' && !request?.claim) delete state.authRequests[id];
         if (current !== 'approved') return current;
         const user = state.users.find((candidate) => candidate.id === request!.userId);
         delete state.authRequests[id]; // Atomic consume: concurrent polling cannot replay approval.
-        if (!user) return 'expired' as const;
-        return hydrateUser(state, user);
+        const verifiedId = request?.telegramId;
+        if (!user || !verifiedId || state.telegramUsers[verifiedId] !== user.id) return 'expired' as const;
+        return { userId:user.id, id:verifiedId, policy:state.accessSettings.site, managed:isDeploymentAdmin(verifiedId,state.managedAdmins) };
       });
       if (typeof approvedUser === 'string') {
         res.json({ data: { status: approvedUser } });
         return;
       }
       // Recompute access before issuing a session in case group membership changed.
-      const binding = await repo.read(state => {
-        const id = Object.entries(state.telegramUsers).find(([, userId]) => userId === approvedUser.id)?.[0];
-        return {id, policy:state.accessSettings.site, managed:isDeploymentAdmin(id,state.managedAdmins)};
-      });
-      const granted = binding.id ? await telegramAccess(binding.id, approvedUser.id, binding.policy, true) : undefined;
-      const access = granted && binding.managed ? accessForLevel('admin','telegram') : granted;
-      const user = access ? await synchronizeAccess(approvedUser.id, access, binding.policy?.revision) : undefined;
+      const { id:telegramId, userId, policy, managed } = approvedUser;
+      const granted = await telegramAccess(telegramId, userId, policy, true);
+      const access = granted && managed ? accessForLevel('admin','telegram') : granted;
+      const user = access ? await synchronizeAccess(userId, access, policy?.revision) : undefined;
       if (!user) {
         res.clearCookie(browserCookie, cookieOptions);
         res.json({ data: { status: 'denied' } });
         return;
       }
-      await issueSession(req, res, user, 'telegram', binding.policy?.revision);
+      await issueSession(req, res, user, 'telegram', policy?.revision, telegramId);
       res.clearCookie(browserCookie, cookieOptions);
       res.json({ data: { status: 'approved', user } });
     } catch (error) { next(error); }
@@ -396,7 +417,11 @@ export function createAuth(
       if (existing && equalHash(existing.browserHash, browserHash)) {
         await repo.write(state => {
           const request = state.authRequests[id];
-          if (request && equalHash(request.browserHash, browserHash)) delete state.authRequests[id];
+          if (request && equalHash(request.browserHash, browserHash)) {
+            // Closing the browser must not withdraw a submitted link request or extend a login.
+            if (request.claim) request.expiresAt = new Date(now()).toISOString();
+            else delete state.authRequests[id];
+          }
         });
       }
       res.sendStatus(204);
@@ -483,38 +508,25 @@ export function createAuth(
         current.status = wantsApproval ? 'denied' : 'rejected';
         return { status: current.status, decidedAt: current.decidedAt };
       }
-      const access = bindDeploymentAdmin(state.managedAdmins,telegramId,telegramUser.username) ? accessForLevel('admin','telegram') : granted;
-      let user = state.users.find((candidate) => candidate.id === state.telegramUsers[telegramId]);
-      const role = access.level === 'admin' ? 'admin' as const : 'member' as const;
-      if (!user) {
-        const name = [telegramUser.first_name, telegramUser.last_name].filter(Boolean).join(' ').slice(0, 120);
-        user = {
-          id: randomUUID(), publicId: allocateUserPublicId(state), name, username: telegramUser.username, role, access, bio: '',
-          location: { city: '', country: '', lat: null, lng: null }, tags: [],
-          initials: name.split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase(),
-          color: '#f97316', facts: [], interests: [], achievements: [],
-          stats: { events: 0, challenges: 0, books: 0 }, joinedAt: new Date(now()).toISOString(),
-        };
-        state.users.push(user);
-        state.telegramUsers[telegramId] = user.id;
-      } else {
-        user.role = role;
-        user.access = access;
-        user.username = telegramUser.username;
-      }
-      current.status = 'approved';
-      current.userId = user.id;
+      resolveTelegramProfile(state, current, {
+        firstName:telegramUser.first_name, lastName:telegramUser.last_name, username:telegramUser.username,
+      }, granted, decisionTime);
       return { status: current.status, decidedAt: current.decidedAt };
     });
     const resultText = {
+      pending: 'Запрос ожидает подтверждения.',
       approved: 'Вход в Клан подтверждён. Вернитесь в браузер, в котором начали вход.',
+      choose: 'Нашлись подходящие профили. Вернитесь в браузер и выберите свой профиль.',
+      review: 'Запрос на привязку профиля ожидает проверки администратором.',
+      conflict: 'Не удалось однозначно определить профиль. Обратитесь к администратору Клана. Новый профиль не создан.',
+      declined: 'Администратор отклонил привязку профиля.',
       rejected: 'Запрос на вход в Клан отклонён.',
       denied: 'Не удалось подтвердить доступ к Клану. Если ошибка повторяется, обратитесь к администратору.',
       expired: 'Запрос закрыт. Вернитесь на сайт и начните вход заново.',
     };
     const lines = [resultText[outcome.status], requestDetails(request)];
     if (outcome.decidedAt) {
-      const label = outcome.status === 'approved' ? 'Время подтверждения' : 'Время отказа';
+      const label = ['approved','choose','review'].includes(outcome.status) ? 'Время подтверждения' : 'Время отказа';
       lines.push(`${label}: ${formatTime(outcome.decidedAt)}`);
     }
     const text = lines.join('\n');

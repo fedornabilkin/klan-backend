@@ -3,6 +3,10 @@ export function normalizeTelegramUsername(value: string): string {
   return value.trim().replace(/^@/, '');
 }
 
+export function usernameKey(value?: string | null) {
+  return normalizeTelegramUsername(value ?? '').toLowerCase();
+}
+
 export function formatProfileName(parts: { firstName: string; middleName: string; lastName: string }): string {
   return [parts.firstName, parts.middleName, parts.lastName].map(value => value.trim()).filter(Boolean).join(' ');
 }

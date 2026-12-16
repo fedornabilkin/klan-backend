@@ -46,7 +46,7 @@ test('only the confirmed profile is corrected, name collisions are reported with
   const single = await importReviewedMembers(repo, plan, true, true);
   assert.equal(single.added.length, 0);
   assert.equal(await repo.read(s => s.users.length), 1);
-  await repo.write(s => { s.users.push({ ...s.users[0]!, id: 'separate', publicId: 21, name: 'Тестова Инна', firstName: undefined, lastName: undefined, callsign: 'Север' }); });
+  await repo.write(s => { s.users.push({ ...s.users[0]!, id: 'separate', username: undefined, publicId: 21, name: 'Тестова Инна', firstName: undefined, lastName: undefined, callsign: 'Север' }); });
   const result = await importReviewedMembers(repo, plan, true);
   assert.deepEqual(result.review, [{ name: 'Инна Тестова', profileIds: [21] }]);
   assert.equal(await repo.read(s => s.users[1]!.callsign), 'Север');
@@ -59,7 +59,7 @@ test('unexpected identity, conflicting stable ID and duplicate input roll back t
     { ...plan, correction: { ...correction, oldLastName: 'Другая' } },
     { ...plan, members: [member, member] }, { ...plan, members: [{ ...member, role: 'admin' }] },
   ]) await assert.rejects(importReviewedMembers(repo, bad, true));
-  await repo.write(s => { s.users.push({ ...s.users[0]!, id: 'member-' + member.nodeUid, publicId: 19 }); });
+  await repo.write(s => { s.users.push({ ...s.users[0]!, id: 'member-' + member.nodeUid, username: undefined, publicId: 19 }); });
   await assert.rejects(importReviewedMembers(repo, plan, true), /Конфликт/);
   assert.equal(await repo.read(s => s.users[0]!.name), 'Марк Проверов');
 });

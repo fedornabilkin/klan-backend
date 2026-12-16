@@ -52,6 +52,8 @@ test('catalog and analytics HTTP routes enforce group capabilities and preserve 
   assert.equal((await request('/admin/users/user-1/deletion-preview', 0)).status, 409);
   assert.equal((await request('/users/user-1', 0, 'DELETE')).status, 409);
   for (const role of [1, 2]) {
+    assert.equal((await request('/admin/profile-claims', role)).status,403);
+    assert.equal((await request('/admin/profile-claims/test', role, 'POST', {approve:true})).status,403);
     for (const target of ['all', 'a'.repeat(64)]) {
       assert.equal((await request('/admin/users/user-1/sessions/' + target, role, 'DELETE')).status, 403);
     }

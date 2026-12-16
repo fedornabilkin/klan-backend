@@ -212,7 +212,7 @@ test('permanent access follows verified profile bindings and the latest saved co
     const start = await fetch(f.base + '/telegram/start', {method:'POST'});
     const browser = start.headers.getSetCookie()[0]!.split(';')[0]!;
     const request = (await start.json()).data.id;
-    await (await openInTelegram(f.auth, request, {id, first_name:admin.name, username:'same_name'}))(true);
+    await (await openInTelegram(f.auth, request, {id, first_name:admin.name, username:'member_' + id}))(true);
     return () => fetch(f.base + '/telegram/status/' + request, {headers:{cookie:browser}});
   }
   try {
@@ -460,6 +460,7 @@ test('Telegram approval belongs to its initiating browser and can be consumed on
     await f.repo.write((state) => {
       state.authRequests[data.id]!.status = 'approved';
       state.authRequests[data.id]!.userId = admin.id;
+      state.authRequests[data.id]!.telegramId = '12345';
       state.telegramUsers['12345'] = admin.id;
     });
     const wrong = await fetch(`${f.base}/telegram/status/${data.id}`, { headers: { cookie: `klan_auth=${'c'.repeat(64)}` } });
@@ -573,7 +574,7 @@ test('Deployment administrators are pinned to verified Telegram accounts through
       await (await openInTelegram(f.auth,request.id,{id,username,first_name:'Test'}))(approve);
       const status = await fetch(f.base+'/telegram/status/'+request.id,{headers:{cookie}});
       const data = (await status.json()).data;
-      if (approve) {
+      if (data.status === 'approved') {
         const session = status.headers.getSetCookie().find(value => value.startsWith('klan_session='))!.split(';')[0]!;
         assert.equal((await f.auth.userFromCookie(session))?.access?.level,data.user.access.level);
       }
@@ -582,6 +583,9 @@ test('Deployment administrators are pinned to verified Telegram accounts through
     await f.repo.write(s => {s.users[0]!.username='Edhalilov';});
     assert.equal((await login(10011,'EDHALILOV',false)).status,'rejected');
     assert.deepEqual(await f.repo.read(s => s.managedAdmins),{});
+    assert.equal((await login(10012,'eDhalilov')).status,'conflict');
+    assert.deepEqual(await f.repo.read(s => s.managedAdmins),{});
+    await f.repo.write(s => { delete s.users[0]!.username; });
     assert.equal((await login(10012,'eDhalilov')).user.access.level,'admin');
     assert.equal((await login(10012,'renamed')).user.role,'admin');
     assert.equal((await login(10013,'Edhalilov')).user.role,'member');

@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { Activity, Entity, Resource, User } from './shared/contracts.js';
 import { parseTagFilter } from './shared/tag-names.js';
 import { isCalendarDate, normalizeProfileEntries, profileEntryText } from './shared/profile-entries.js';
-import { formatProfileName, latestProfileDate, normalizeTelegramUsername } from './shared/profile-identity.js';
+import { formatProfileName, latestProfileDate, normalizeTelegramUsername, usernameKey } from './shared/profile-identity.js';
 import type { DatabaseState, RecordUsernameChange } from './repository.js';
 import { forbidden, HttpError, notFound } from './errors.js';
 import { hasCapability, requireCapability } from './access.js';
@@ -229,7 +229,7 @@ export function updateProfile(state: DatabaseState, id: string, input: unknown, 
   const username = values.username;
   const previous = normalizeTelegramUsername(user.username ?? '') || null;
   const changeUsername = adminEdit && username !== undefined && (username || null) !== previous;
-  if (username && state.users.some(candidate => candidate.id !== user.id && candidate.username && normalizeTelegramUsername(candidate.username).toLowerCase() === username.toLowerCase())) {
+  if (username && state.users.some(candidate => candidate.id !== user.id && usernameKey(candidate.username) === usernameKey(username))) {
     throw new HttpError(409, 'USERNAME_TAKEN', 'Этот Telegram username уже указан в другом профиле');
   }
   if (values.tags) values.tags = canonicalTags(state, values.tags);

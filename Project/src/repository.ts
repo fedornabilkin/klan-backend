@@ -12,6 +12,8 @@ import type { Query } from './domain.js';
 import type { MissingMemberField } from './admin-member-filters.js';
 import type { LikeSummary, ListResponse, Resource } from './shared/contracts.js';
 import { likeTables, readLikeSummaries, writeLike, type LikeChange, type LikeRow } from './entity-likes.js';
+import type { ProfileChoice, ProfileClaim, TelegramProfile } from './telegram-profiles.js';
+import { usernameKey } from './shared/profile-identity.js';
 import { assignPublicIds } from './user-ids.js';
 import type { Activity, Entity, Item, Tag, User } from './shared/contracts.js';
 import { profileWithMemberships } from './domain.js';
@@ -35,7 +37,8 @@ export interface DatabaseState {
   userPublicIds: Record<string, number>;
   sessions: Record<string, SessionRecord>;
   authRequests: Record<string, {
-    browserHash: string; expiresAt: string; status: 'pending' | 'approved' | 'rejected' | 'denied'; userId?: string;
+    browserHash: string; expiresAt: string; status: 'pending' | 'approved' | 'rejected' | 'denied' | 'choose' | 'review' | 'conflict' | 'declined'; userId?: string;
+    identity?: TelegramProfile; choice?: ProfileChoice; claim?: ProfileClaim; reference?: string;
     displayCode?: string; telegramId?: string; promptMessageId?: number;
     origin?: string; requestedAt?: string; decidedAt?: string;
   }>;
@@ -82,6 +85,23 @@ export type CommunityPage = 'tags' | 'items' | 'tag-usage' | 'dashboard' | 'cata
 export type SessionPrincipal = { user: User; expiresAt: number; lastActiveAt?: string; telegramId?: string; managedAdmin?: boolean; policy?: DatabaseState['accessSettings']['site']; source?: 'demo' | 'telegram' };
 export function emptyState(): DatabaseState {
   return { dayItems: [], dayLogs: [], notes: [], checklistItems: [], checklistMarks: [], users: [], entities: [], tags: [], items: [], activities: [], teamExclusions: [], locationOverrides: [], telegramUsers: {}, managedAdmins: {}, accessSettings: {}, userPublicIds: {}, sessions: {}, authRequests: {} };
+}
+
+// Allow legacy conflicts to be resolved without blocking unrelated writes or picking a winner.
+function checkUsernames(before: Map<string,string>, users: User[]) {
+  const owners = new Map<string,string>();
+  for (const user of users) {
+    const key = usernameKey(user.username);
+    if (!key) continue;
+    const owner = owners.get(key);
+    if (owner && (before.get(user.id) !== key || before.get(owner) !== key)) {
+      throw new HttpError(409,'USERNAME_TAKEN','Этот Telegram username уже указан в другом профиле');
+    }
+    owners.set(key,user.id);
+  }
+}
+function usernameSnapshot(users: User[]) {
+  return new Map(users.map(user => [user.id,usernameKey(user.username)]));
 }
 
 /** A serialized unit of work. Failed callbacks never publish their mutations. */
@@ -138,6 +158,7 @@ export class MemoryRepository implements Repository {
       let result: T | LikeSummary;
       if (typeof fn === 'function') {
         result = await fn(draft, change => pending.push(change), async id => likes.filter(row => row.userId === id).length);
+        checkUsernames(usernameSnapshot(this.state.users),draft.users);
         assignPublicIds(draft);
         draft.entities.forEach(upgradeChallengeGoal);
         if (likes.length) {
@@ -551,6 +572,18 @@ export class PostgresRepository implements Repository {
         await connection.query('CREATE TABLE klan_day_logs (id text PRIMARY KEY, data jsonb NOT NULL)');
         await connection.query('INSERT INTO klan_migrations(version) VALUES(13)');
       }
+      if (!(await connection.query('SELECT version FROM klan_migrations WHERE version=14')).rowCount) {
+        await connection.query('SELECT pg_advisory_xact_lock(54652602)');
+        const key = `NULLIF(lower(regexp_replace(regexp_replace(data->>'username', '^[[:space:]]+|[[:space:]]+$', '', 'g'), '^@', '')), '')`;
+        const conflicts = await connection.query(`SELECT 1 FROM klan_users WHERE ${key} IS NOT NULL GROUP BY ${key} HAVING count(*) > 1 LIMIT 1`);
+        if (!conflicts.rowCount) {
+          await connection.query(`CREATE UNIQUE INDEX klan_users_username_unique ON klan_users ((${key}))`);
+          await connection.query('INSERT INTO klan_migrations(version) VALUES(14)');
+        } else {
+          // The serialized write guard still applies. Retry the index on startup after manual resolution.
+          console.warn('Telegram username conflicts exist. Unique index deferred until existing profiles are reviewed.');
+        }
+      }
       await connection.query('COMMIT');
     } catch (error) { await connection.query('ROLLBACK'); throw error; }
     finally { connection.release(); }
@@ -632,8 +665,10 @@ export class PostgresRepository implements Repository {
       await connection.query('SELECT pg_advisory_xact_lock(54652602)');
       const state = await this.load(connection);
       const before = originalRows(state);
+      const usernames = usernameSnapshot(state.users);
       const changes: UsernameChange[] = [];
       const result = await fn(state, change => changes.push(change), id => countMemberLikes(connection, id));
+      checkUsernames(usernames,state.users);
       assignPublicIds(state);
       state.entities.forEach(upgradeChallengeGoal);
       const communityChanged = await this.save(connection, before, state);

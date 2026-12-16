@@ -3,6 +3,7 @@ import { notesRouter } from './notes.js';
 import { checklistRouter } from './checklist.js';
 import { existsSync } from 'node:fs';
 import { activeSessions, revokeMemberSessions } from './sessions.js';
+import { decideProfileClaim, profileClaims } from './telegram-profiles.js';
 import { planMemberDeletion } from './member-deletion.js';
 import { resolve } from 'node:path';
 import express, { type ErrorRequestHandler, type Request } from 'express';
@@ -299,6 +300,18 @@ export function createApp(repo: Repository, config: Config, broadcast: Broadcast
       return hydrateEntity(state, entity);
     }, entityTarget));
     notify('users');
+  });
+  app.get('/api/admin/profile-claims', async (req, res) => {
+    requireCapability(req.user!, 'members.manage');
+    const data = await repo.read(state => profileClaims(state, authDependencies?.now?.() ?? Date.now()));
+    res.json({ data });
+  });
+  app.post('/api/admin/profile-claims/:id', async (req, res) => {
+    requireCapability(req.user!, 'members.manage');
+    const { approve } = z.strictObject({ approve:z.boolean() }).parse(req.body);
+    await repo.write(state => decideProfileClaim(state, req.params.id, approve, authDependencies?.now?.() ?? Date.now()));
+    if (approve) notify('users');
+    res.sendStatus(204);
   });
   app.get('/api/admin/users/:id/sessions', async (req, res) => {
     requireCapability(req.user!, 'members.manage');
