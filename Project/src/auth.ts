@@ -91,9 +91,15 @@ export function createAuth(
   const pendingChecks = new Map<string, Promise<AccessSummary | undefined>>();
   let cachedPolicy: string | undefined;
 
-  function requestDetails(request: DatabaseState['authRequests'][string]): string {
+  function loginMessage(request: DatabaseState['authRequests'][string], heading: string, ...details: string[]) {
+    const origin = request.origin ?? config.origin;
     const requestedAt = request.requestedAt ?? Date.parse(request.expiresAt) - authLifetimeMs;
-    return `Сайт: ${request.origin ?? config.origin}\nВремя запроса: ${formatTime(requestedAt)}`;
+    const prefix = `${heading}\n\nСайт: `;
+    // Telegram uses UTF-16 offsets. Keep the original site and port visible as inline code.
+    return {
+      text: [prefix + origin, `Время запроса: ${formatTime(requestedAt)}`, ...details].join('\n'),
+      entities: [{ type: 'code', offset: prefix.length, length: origin.length }],
+    };
   }
 
   async function telegram<T>(method: TelegramMethod, payload: object): Promise<T> {
@@ -450,7 +456,8 @@ export function createAuth(
       if (request.telegramId && request.telegramId !== telegramId) return 'other' as const;
       if (request.promptMessageId) return 'sent' as const;
       request.telegramId = telegramId;
-      return { code: request.displayCode, details: requestDetails(request) };
+      return loginMessage(request, 'Запрос на вход в Клан.', `Код подтверждения: ${request.displayCode}`,
+        '', 'Сверьте код с кодом на сайте. Подтверждайте только свой запрос. Если вы не начинали вход, нажмите «Отклонить». Никому не пересылайте ссылку на вход.');
     });
     if (prompt === 'closed') {
       await telegram('sendMessage', { chat_id: message.chat.id, text: 'Ссылка входа истекла или уже использована. Вернитесь на сайт KLAN и начните вход заново.' });
@@ -464,7 +471,7 @@ export function createAuth(
     }
     const receipt = await telegram<{ message_id: number }>('sendMessage', {
       chat_id: message.chat.id,
-      text: `Запрос на вход в Клан.\n${prompt.details}\nКод подтверждения: ${prompt.code}\n\nСверьте код с кодом на сайте. Подтверждайте только свой запрос. Если вы не начинали вход, нажмите «Отклонить». Никому не пересылайте ссылку на вход.`,
+      ...prompt,
       reply_markup: { inline_keyboard: [[
         { text: 'Авторизоваться', callback_data: `ok:${requestId}` },
         { text: 'Отклонить', callback_data: `no:${requestId}` },
@@ -515,8 +522,8 @@ export function createAuth(
     });
     const resultText = {
       pending: 'Запрос ожидает подтверждения.',
-      approved: 'Вход в Клан подтверждён. Вернитесь в браузер, в котором начали вход.',
-      choose: 'Нашлись подходящие профили. Вернитесь в браузер и выберите свой профиль.',
+      approved: '✅ Вход подтверждён!\n\nВернитесь в браузер, в котором вы начали авторизацию. Вход завершится автоматически.',
+      choose: 'Нашлись подходящие профили. Вернитесь в браузер, в котором вы начали авторизацию, и выберите свой профиль.',
       review: 'Запрос на привязку профиля ожидает проверки администратором.',
       conflict: 'Не удалось однозначно определить профиль. Обратитесь к администратору Клана. Новый профиль не создан.',
       declined: 'Администратор отклонил привязку профиля.',
@@ -524,14 +531,14 @@ export function createAuth(
       denied: 'Не удалось подтвердить доступ к Клану. Если ошибка повторяется, обратитесь к администратору.',
       expired: 'Запрос закрыт. Вернитесь на сайт и начните вход заново.',
     };
-    const lines = [resultText[outcome.status], requestDetails(request)];
+    const details: string[] = [];
     if (outcome.decidedAt) {
       const label = ['approved','choose','review'].includes(outcome.status) ? 'Время подтверждения' : 'Время отказа';
-      lines.push(`${label}: ${formatTime(outcome.decidedAt)}`);
+      details.push(`${label}: ${formatTime(outcome.decidedAt)}`);
     }
-    const text = lines.join('\n');
-    await telegram('editMessageText', { chat_id: message.chat.id, message_id: message.message_id, text }).catch(async () => {
-      if (request.status === 'pending') await telegram('sendMessage', { chat_id: message.chat.id, text });
+    const reply = { chat_id: message.chat.id, ...loginMessage(request, resultText[outcome.status], ...details) };
+    await telegram('editMessageText', { ...reply, message_id: message.message_id }).catch(async () => {
+      if (request.status === 'pending') await telegram('sendMessage', reply);
     });
   }
 

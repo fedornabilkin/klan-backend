@@ -316,15 +316,15 @@ test('Production account-only sign-in still needs bot approval and respects expl
   } finally { await f.close(); }
 });
 
-test('Telegram shows the site and request time, then keeps the time of the first decision', async () => {
+test('Telegram shows the site as code and keeps the original request and decision times', async () => {
   for (const approve of [true, false]) {
     const origin = approve ? 'https://192.0.2.33:8443' : 'http://localhost:5173';
     let clock = Date.parse('2026-11-18T20:59:00Z');
-    const messages: string[] = [];
+    const messages: { text: string; entities?: unknown }[] = [];
     const f = await fixture({ origin, botInternalSecret: serviceSecret, telegramGroupMembershipRequired: false }, {
       now: () => clock,
       telegramRequest: async <T>(method: string, payload: object) => {
-        if ('text' in payload) messages.push(String(payload.text));
+        if ('text' in payload) messages.push(payload as { text: string; entities?: unknown });
         return { message_id: telegramMessageId } as T;
       },
     });
@@ -334,17 +334,48 @@ test('Telegram shows the site and request time, then keeps the time of the first
       clock += 30_000;
       const respond = await openInTelegram(f.auth, data.id, { id: 12345, first_name: 'Участник' });
       const details = `Сайт: ${origin}\nВремя запроса: 18.11.2026, 23:59:00 МСК`;
-      assert.ok(messages[0]?.includes(details));
+      assert.ok(messages[0]?.text.includes(details));
+      assert.ok(messages[0]?.text.includes(data.displayCode));
       clock += 75_000;
       await respond(approve);
-      assert.ok(messages[1]?.includes(details));
+      assert.ok(messages[1]?.text.includes(details));
+      assert.equal(messages[1]?.text.includes('Код подтверждения'), false);
+      assert.equal(messages[1]?.text.startsWith('✅ Вход подтверждён!\n\nВернитесь в браузер, в котором вы начали авторизацию. Вход завершится автоматически.'), approve);
       const label = approve ? 'Время подтверждения' : 'Время отказа';
-      assert.ok(messages[1]?.includes(`${label}: 19.11.2026, 00:00:45 МСК`));
+      assert.ok(messages[1]?.text.includes(`${label}: 19.11.2026, 00:00:45 МСК`));
       clock += 5_000;
       await respond(!approve);
-      assert.equal(messages[2], messages[1]);
+      assert.deepEqual(messages[2], messages[1]);
+      for (const { text, entities } of messages) {
+        assert.deepEqual(entities, [{ type: 'code', offset: text.indexOf(origin), length: origin.length }]);
+        assert.equal(text.indexOf(origin), text.lastIndexOf(origin));
+      }
     } finally { await f.close(); }
   }
+});
+
+test('a failed Telegram edit resends the same non-link site from the original login', async () => {
+  const origin = 'https://dev.klan.example:9443';
+  const messages: { method:string; text:string; entities:unknown }[] = [];
+  const f = await fixture({ origin:'https://klan.example', botInternalSecret:serviceSecret, telegramGroupMembershipRequired:false }, {
+    telegramRequest: async <T>(method: string, payload: object) => {
+      if ('text' in payload && 'entities' in payload) messages.push({ method, text:String(payload.text), entities:payload.entities });
+      if (method === 'editMessageText') throw new Error('edit failed');
+      return { message_id:telegramMessageId } as T;
+    },
+  });
+  try {
+    const { data } = await (await fetch(f.base + '/telegram/start', { method:'POST' })).json();
+    await f.repo.write(state => { state.authRequests[data.id]!.origin = origin; });
+    const respond = await openInTelegram(f.auth, data.id, {id:12345,first_name:'Участник'});
+    await respond(true);
+    assert.deepEqual(messages.map(m => m.method), ['sendMessage','editMessageText','sendMessage']);
+    assert.deepEqual(messages[2], { ...messages[1], method:'sendMessage' });
+    for (const { text, entities } of messages) {
+      assert.ok(text.includes(origin));
+      assert.deepEqual(entities, [{ type:'code', offset:text.indexOf(origin), length:origin.length }]);
+    }
+  } finally { await f.close(); }
 });
 
 test('Demo selects only the configured profile and grants privileges only to its session', async () => {
