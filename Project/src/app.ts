@@ -2,7 +2,7 @@ import { snapshotRouter } from './snapshot.js';
 import { notesRouter } from './notes.js';
 import { checklistRouter } from './checklist.js';
 import { existsSync } from 'node:fs';
-import { activeSessions } from './sessions.js';
+import { activeSessions, revokeMemberSessions } from './sessions.js';
 import { planMemberDeletion } from './member-deletion.js';
 import { resolve } from 'node:path';
 import express, { type ErrorRequestHandler, type Request } from 'express';
@@ -309,6 +309,15 @@ export function createApp(repo: Repository, config: Config, broadcast: Broadcast
       ? activeSessions(await repo.userSessions(userId, at), userId, at)
       : await repo.read(state => activeSessions(state.sessions, getUser(state, id).id, at));
     res.set('Cache-Control', 'private, no-store').json({ data: { items } });
+  });
+  app.delete('/api/admin/users/:id/sessions/:target', async (req, res) => {
+    requireCapability(req.user!, 'members.manage');
+    const key = auth.cookieKey(req.headers.cookie)!;
+    const revoked = await repo.write(state => revokeMemberSessions(
+      state.sessions, key, req.user!.id, getUser(state, req.params.id).id, req.params.target, authDependencies?.now?.() ?? Date.now(),
+    ));
+    if (revoked.length) onSessionsRevoked?.(revoked);
+    res.sendStatus(204);
   });
   app.get('/api/admin/users/:id/deletion-preview', async (req, res) => {
     requireCapability(req.user!, 'members.manage');

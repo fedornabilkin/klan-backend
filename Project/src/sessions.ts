@@ -84,14 +84,28 @@ export function revokeSessions(sessions: Record<string,SessionRecord>, key: stri
   if (target !== publicSessionId(key) && now < unlockTime(current, now)) {
     throw new HttpError(403, 'SESSION_TOO_NEW', 'Завершать другие сессии можно через 24 часа после входа.');
   }
+  return removeSessions(sessions, userId, now, target === 'others' ? { except: key } : { id: target });
+}
+
+export function revokeMemberSessions(sessions: Record<string,SessionRecord>, key: string, actorId: string, memberId: string, target: string, now: number) {
+  // Recheck the caller inside the write transaction. Never bypass the self-service cooldown.
+  activeOwner(sessions, key, actorId, now);
+  if (actorId === memberId) throw new HttpError(403, 'OWN_SESSIONS', 'Управляйте своими сессиями в личном профиле.');
+  if (target !== 'all' && !/^[a-f0-9]{64}$/.test(target)) throw notFound();
+  return removeSessions(sessions, memberId, now, target === 'all' ? 'all' : { id: target });
+}
+
+function removeSessions(sessions: Record<string,SessionRecord>, userId: string, now: number, target: 'all' | { except: string } | { id: string }) {
   const revoked: string[] = [];
   for (const [id,session] of Object.entries(sessions)) {
-    if (session.userId !== userId || !sessionIsLive(session, now)) continue;
-    if (target === 'others' ? id !== key : publicSessionId(id) === target) {
-      delete sessions[id];
-      revoked.push(id);
+    if (session.userId !== userId) continue;
+    if (target !== 'all') {
+      if (!sessionIsLive(session, now)) continue;
+      if ('except' in target ? id === target.except : publicSessionId(id) !== target.id) continue;
     }
+    delete sessions[id];
+    revoked.push(id);
   }
-  if (target !== 'others' && !revoked.length) throw notFound();
+  if (target !== 'all' && 'id' in target && !revoked.length) throw notFound();
   return revoked;
 }

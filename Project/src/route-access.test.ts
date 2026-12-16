@@ -32,7 +32,7 @@ test('production HTTP routes require a session or the credential for their speci
       'location-catalog/countries', 'location-catalog/countries/RU/cities'],
     PUT: ['teams/1/members/2/role', 'events/1/items', 'challenges/1/results', 'books/1/read', 'feedback/1/like', 'admin/access'],
     PATCH: ['admin/users/1', 'location-catalog/countries/RU', 'location-catalog/countries/RU/cities/1'],
-    DELETE: ['auth/sessions/others', 'auth/sessions/' + 'a'.repeat(64)],
+    DELETE: ['admin/users/1/sessions/all', 'admin/users/1/sessions/' + 'a'.repeat(64), 'auth/sessions/others', 'auth/sessions/' + 'a'.repeat(64)],
   };
   for (const [method, routes] of Object.entries(memberRoutes))
     for (const route of routes) await check(method, '/api/' + route, 401);

@@ -51,6 +51,11 @@ test('catalog and analytics HTTP routes enforce group capabilities and preserve 
   }
   assert.equal((await request('/admin/users/user-1/deletion-preview', 0)).status, 409);
   assert.equal((await request('/users/user-1', 0, 'DELETE')).status, 409);
+  for (const role of [1, 2]) {
+    for (const target of ['all', 'a'.repeat(64)]) {
+      assert.equal((await request('/admin/users/user-1/sessions/' + target, role, 'DELETE')).status, 403);
+    }
+  }
   const bookInput = {title: 'Книга участника', description: 'Рекомендация', bookAuthor:'Автор книги'};
   assert.equal((await fetch(base+'/books', {method:'POST', headers:{origin:config.origin,'content-type':'application/json'}, body:JSON.stringify(bookInput)})).status, 401);
   const published = await request('/books', 1, 'POST', bookInput);
@@ -199,4 +204,67 @@ test('health reports database unavailability instead of a false healthy state', 
     assert.equal(response.status, 503); assert.equal((await response.json()).data.status, 'unavailable');
   }
   assert.equal(probes, 1);
+});
+
+test('admin ends one or all sessions for another profile only, then connected clients are notified', async t => {
+  const state = createSeed();
+  const [admin, member, other] = state.users;
+  const now = Date.now();
+  const createdAt = new Date(now).toISOString();
+  const expiresAt = new Date(now + 60000).toISOString();
+  const tokens = ['a', 'b', 'c', 'd', 'e'].map(value => value.repeat(64));
+  const keys = tokens.map(hashToken);
+  for (const [index, user] of [admin, member, member, other, admin].entries()) {
+    state.sessions[keys[index]] = { userId:user.id, browser:'Browser ' + index, createdAt, lastActiveAt:createdAt, expiresAt };
+  }
+  state.sessions.expired = { userId:member.id, expiresAt:createdAt };
+  state.telegramUsers = { '1':admin.id, '2':member.id, '3':other.id };
+  const repo = new MemoryRepository(state);
+  const closed: string[][] = [];
+  const { app, auth } = createApp(repo, { ...config, adminTelegramIds:['1'], telegramGroupMembershipRequired:false },
+    undefined, { now:() => now }, undefined, revoked => closed.push(revoked));
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }));
+  const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/api';
+  const request = (path: string, index = 0, method = 'GET', origin = config.origin) =>
+    fetch(base + path, { method, headers: { origin, cookie:'klan_session=' + tokens[index] } });
+  const end = (id: string, target: string, origin?: string) => request('/admin/users/' + id + '/sessions/' + target, 0, 'DELETE', origin);
+  const sessions = async (id: string) => (await (await request('/admin/users/' + id + '/sessions')).json()).data.items;
+  const publicId = await repo.read(s => String(s.users.find(user => user.id === member.id)!.publicId));
+  const list = await sessions(publicId);
+  assert.equal(list.length,2);
+  const first = list.find((item:{browser:string}) => item.browser === 'Browser 1').id;
+  const adminSession = (await sessions(admin.id))[1].id;
+  assert.equal((await end(admin.id,'all')).status,403);
+  assert.equal((await end(admin.id,adminSession)).status,403);
+  assert.equal((await request('/auth/sessions/others',0,'DELETE')).status,403);
+  assert.equal((await end(member.id,'all','https://invalid.example')).status,403);
+  assert.equal((await end('missing','all')).status,404);
+  assert.equal((await end(member.id,'others')).status,404);
+  assert.equal((await end(other.id,first)).status,404);
+  assert.equal((await end(member.id,keys[1])).status,404);
+  assert.equal(closed.length,0);
+  assert.equal((await end(publicId,first)).status,204);
+  assert.deepEqual(closed,[[keys[1]]]);
+  assert.equal((await request('/auth/me',1)).status,401);
+  assert.equal((await request('/auth/me',2)).status,200);
+  assert.equal((await end(member.id,first)).status,404);
+  assert.equal((await sessions(member.id)).length,1);
+  // A new session opened after the admin loaded the list must be revoked too.
+  await repo.write(s => { s.sessions.another = { userId:member.id, createdAt, expiresAt }; });
+  assert.equal((await end(member.id,'all')).status,204);
+  assert.deepEqual(closed[1].sort(),[keys[2],'another','expired'].sort());
+  assert.equal((await request('/auth/me',2)).status,401);
+  assert.equal((await end(publicId,'all')).status,204);
+  assert.equal(closed.length,2);
+  await auth.flushSessionActivity();
+  assert.deepEqual(await sessions(publicId),[]);
+  for (const index of [0,3,4]) assert.equal((await request('/auth/me',index)).status,200);
+  await repo.read(s => {
+    assert.ok(s.users.some(user => user.id === member.id));
+    assert.deepEqual(s.telegramUsers,state.telegramUsers);
+    assert.deepEqual(Object.keys(s.sessions).sort(),[keys[0],keys[3],keys[4]].sort());
+    assert.deepEqual(s.activities,state.activities);
+  });
 });
