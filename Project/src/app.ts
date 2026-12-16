@@ -2,7 +2,8 @@ import { snapshotRouter } from './snapshot.js';
 import { notesRouter } from './notes.js';
 import { checklistRouter } from './checklist.js';
 import { existsSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { activeSessions } from './sessions.js';
+import { planMemberDeletion } from './member-deletion.js';
 import { resolve } from 'node:path';
 import express, { type ErrorRequestHandler, type Request } from 'express';
 import compression from 'compression';
@@ -299,6 +300,21 @@ export function createApp(repo: Repository, config: Config, broadcast: Broadcast
     }, entityTarget));
     notify('users');
   });
+  app.get('/api/admin/users/:id/sessions', async (req, res) => {
+    requireCapability(req.user!, 'members.manage');
+    const at = authDependencies?.now?.() ?? Date.now();
+    const id = req.params.id;
+    const userId = repo.detail && repo.userSessions ? (await repo.detail('users', id, true, true)).id : undefined;
+    const items = userId && repo.userSessions
+      ? activeSessions(await repo.userSessions(userId, at), userId, at)
+      : await repo.read(state => activeSessions(state.sessions, getUser(state, id).id, at));
+    res.set('Cache-Control', 'private, no-store').json({ data: { items } });
+  });
+  app.get('/api/admin/users/:id/deletion-preview', async (req, res) => {
+    requireCapability(req.user!, 'members.manage');
+    const plan = await repo.read((state, countLikes) => planMemberDeletion(state, req.params.id, req.user!.id, countLikes));
+    res.set('Cache-Control', 'private, no-store').json({ data: plan.preview });
+  });
   app.get('/api/admin/users', async (req, res) => {
     requireCapability(req.user!, 'members.manage');
     res.setHeader('Cache-Control', 'private, no-store');
@@ -387,37 +403,26 @@ export function createApp(repo: Repository, config: Config, broadcast: Broadcast
   app.delete('/api/:resource/:id', async (req, res) => {
     const collection = resource(req); const id = String(req.params.id);
     requireCapability(req.user!, collection === 'users' ? 'members.manage' : 'content.manage');
+    if (collection === 'users') {
+      const expected = z.string().regex(/^[a-f0-9]{64}$/).optional().parse(req.query.revision);
+      const outcome = await repo.write(async (state, _audit, countLikes) => {
+        const plan = await planMemberDeletion(state, id, req.user!.id, countLikes);
+        const revoked = plan.apply(expected);
+        return { revoked, activity: publicActivity(state, addActivity(state, req.user!, 'удалил запись')) };
+      });
+      onSessionsRevoked?.(outcome.revoked);
+      // A deleted profile also changes challenge totals, memberships and other sections.
+      broadcast({ type: 'activity', data: outcome.activity });
+      broadcast({ type: 'invalidate', resource: '*' });
+      return res.json({ data: { success: true } });
+    }
     res.json(await mutate(req.user!, collection, 'удалил запись', state => {
-      if (collection === 'users') {
-        const userId = getUser(state, id).id;
-        if (userId === req.user!.id) throw new HttpError(409, 'SELF_DELETE', 'Нельзя удалить собственную административную учётную запись');
-        state.users = state.users.filter(user => user.id !== userId);
-        const policy = state.accessSettings.site;
-        if (policy?.adminIds.includes(userId)) {
-          policy.adminIds = policy.adminIds.filter(id => id !== userId);
-          policy.revision = randomUUID();
-        }
-        for (const entity of state.entities) {
-          entity.participants = entity.participants.filter(p => p.user.id !== userId);
-          entity.results = entity.results?.filter(r => r.user.id !== userId);
-          entity.readers = entity.readers?.filter(user => user.id !== userId);
-          if (entity.author?.id === userId) delete entity.author;
-          if (entity.organizer && 'userId' in entity.organizer && entity.organizer.userId === userId) delete entity.organizer;
-        }
-        state.dayLogs = state.dayLogs.filter(log => log.owner !== userId);
-        state.dayItems = state.dayItems.filter(item => item.owner !== userId);
-        state.notes = state.notes.filter(note => note.owner !== userId);
-        for (const [token, session] of Object.entries(state.sessions)) if (session.userId === userId) delete state.sessions[token];
-        for (const [telegramId, linkedUserId] of Object.entries(state.telegramUsers)) if (linkedUserId === userId) delete state.telegramUsers[telegramId];
-        for (const [requestId, request] of Object.entries(state.authRequests)) if (request.userId === userId) delete state.authRequests[requestId];
-      } else {
-        const deletedEntity = getEntity(state, collection, id);
-        const entityId = deletedEntity.id;
-        if (collection === 'teams' && state.entities.some(entity => entity.type === 'challenges' && (entity.participants.some(p => p.team?.id === entityId) || entity.results?.some(r => r.team?.id === entityId)))) throw new HttpError(409, 'TEAM_HISTORY_EXISTS', 'У команды есть история челленджей. Переведите её в архив.');
-        // A removed draft must not make its previously hidden activity public.
-        if (deletedEntity.status === 'draft') state.activities = state.activities.filter(activity => ![`/${collection}/${entityId}`,`/${collection}/${deletedEntity.publicId}`].includes(activity.target?.path ?? ''));
-        state.entities = state.entities.filter(entity => entity.id !== entityId);
-      }
+      const deletedEntity = getEntity(state, collection, id);
+      const entityId = deletedEntity.id;
+      if (collection === 'teams' && state.entities.some(entity => entity.type === 'challenges' && (entity.participants.some(p => p.team?.id === entityId) || entity.results?.some(r => r.team?.id === entityId)))) throw new HttpError(409, 'TEAM_HISTORY_EXISTS', 'У команды есть история челленджей. Переведите её в архив.');
+      // A removed draft must not make its previously hidden activity public.
+      if (deletedEntity.status === 'draft') state.activities = state.activities.filter(activity => ![`/${collection}/${entityId}`,`/${collection}/${deletedEntity.publicId}`].includes(activity.target?.path ?? ''));
+      state.entities = state.entities.filter(entity => entity.id !== entityId);
       return { success: true };
     }));
   });

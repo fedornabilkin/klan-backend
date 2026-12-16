@@ -64,14 +64,18 @@ function unlockTime(session: SessionRecord, now: number) {
   return (Number.isFinite(since) ? since : now) + cooldown;
 }
 
-export function sessionList(sessions: Record<string,SessionRecord>, key: string, userId: string, now: number) {
-  const current = activeOwner(sessions, key, userId, now);
-  const unlock = unlockTime(current, now);
-  const items = Object.entries(sessions)
+export function activeSessions(sessions: Record<string,SessionRecord>, userId: string, now: number, key?: string) {
+  return Object.entries(sessions)
     .filter(([,s]) => s.userId === userId && sessionIsLive(s, now))
     .map(([id,s]) => ({ id:publicSessionId(id), current:id === key, browser:s.browser ?? null, os:s.os ?? null,
       ip:s.ip ?? null, createdAt:s.createdAt ?? null, lastActiveAt:s.lastActiveAt ?? null }))
     .sort((a,b) => Number(b.current) - Number(a.current) || (b.lastActiveAt ?? '').localeCompare(a.lastActiveAt ?? ''));
+}
+
+export function sessionList(sessions: Record<string,SessionRecord>, key: string, userId: string, now: number) {
+  const current = activeOwner(sessions, key, userId, now);
+  const unlock = unlockTime(current, now);
+  const items = activeSessions(sessions, userId, now, key);
   return { items, serverTime:new Date(now).toISOString(), revokeOthersAfter:new Date(unlock).toISOString() };
 }
 

@@ -43,6 +43,14 @@ test('catalog and analytics HTTP routes enforce group capabilities and preserve 
   assert.equal((await request('/admin/catalogs/tags', 1)).status, 403);
   assert.equal((await request('/admin/analytics/community', 2)).status, 403);
   assert.equal((await request('/admin/analytics/community', 0)).status, 200);
+  for (const resource of ['sessions', 'deletion-preview']) {
+    const path = '/admin/users/user-2/' + resource;
+    for (const role of [1, 2]) assert.equal((await request(path, role)).status, 403);
+    assert.equal((await request(path, 0)).status, 200);
+    assert.equal((await request('/admin/users/missing/' + resource, 0)).status, 404);
+  }
+  assert.equal((await request('/admin/users/user-1/deletion-preview', 0)).status, 409);
+  assert.equal((await request('/users/user-1', 0, 'DELETE')).status, 409);
   const bookInput = {title: 'Книга участника', description: 'Рекомендация', bookAuthor:'Автор книги'};
   assert.equal((await fetch(base+'/books', {method:'POST', headers:{origin:config.origin,'content-type':'application/json'}, body:JSON.stringify(bookInput)})).status, 401);
   const published = await request('/books', 1, 'POST', bookInput);

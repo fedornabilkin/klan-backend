@@ -26,7 +26,7 @@ test('production HTTP routes require a session or the credential for their speci
   }
   const memberRoutes: Record<string,string[]> = {
     GET: ['auth/me', 'auth/sessions', 'users/me/export', 'presence/users', 'stats', 'dashboard', 'activity', 'geography',
-      'location-catalog/countries', 'location-catalog/cities', 'admin/users', 'admin/access', 'admin/analytics/community',
+      'location-catalog/countries', 'location-catalog/cities', 'admin/users', 'admin/users/1/sessions', 'admin/users/1/deletion-preview', 'admin/access', 'admin/analytics/community',
       'admin/analytics/members', 'admin/analytics/members/1'],
     POST: ['auth/logout', 'users/me/import', 'users/1/tags', 'teams/1/members/2/exclude', 'admin/access/resolve',
       'location-catalog/countries', 'location-catalog/countries/RU/cities'],

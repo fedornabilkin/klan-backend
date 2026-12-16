@@ -24,7 +24,7 @@ export interface DatabaseState {
   dayItems: { id: string; owner: string; name: string; killer: boolean }[];
   dayLogs: { id: string; owner: string; date: string; slots: Record<number, string> }[];
   notes: { id: string; owner: string; text: string; createdAt: string; status: 'active' | 'archive' }[];
-  checklistItems: { id: string; owner: string; name: string; unit: 'minutes' | 'count' | 'fact'; members: string[]; priorities?: { user: string; month: string }[] }[];
+  checklistItems: { id: string; owner: string | null; name: string; unit: 'minutes' | 'count' | 'fact'; members: string[]; priorities?: { user: string; month: string }[] }[];
   checklistMarks: { id: string; item: string; user: string; date: string; value: number | boolean }[];
   users: User[]; entities: Entity[]; tags: Tag[]; items: Item[]; activities: Activity[];
   teamExclusions: { id: string; teamId: string; userId: string; adminId: string; comment: string; createdAt: string }[];
@@ -44,7 +44,14 @@ export interface UsernameChange {
   adminId: string; userId: string; previous: string | null; next: string | null; comment: string; createdAt: string;
 }
 export type RecordUsernameChange = (change: UsernameChange) => void;
-type WriteOperation<T> = (state: DatabaseState, recordUsernameChange: RecordUsernameChange) => T | Promise<T>;
+// Count votes in the same snapshot as the profile. A normal read never loads vote rows.
+type CountLikes = (userId: string) => Promise<number>;
+type ReadOperation<T> = (state: DatabaseState, countLikes: CountLikes) => T | Promise<T>;
+type WriteOperation<T> = (state: DatabaseState, recordUsernameChange: RecordUsernameChange, countLikes: CountLikes) => T | Promise<T>;
+async function countMemberLikes(db: pg.PoolClient, id: string): Promise<number> {
+  const result = await db.query('SELECT count(*)::int AS count FROM klan_entity_likes WHERE user_id=$1', [id]);
+  return result.rows[0].count;
+}
 type MemorySnapshot = DatabaseState & { usernameChanges?: UsernameChange[]; entityLikes?: LikeRow[] };
 
 export interface Repository {
@@ -64,7 +71,7 @@ export interface Repository {
   locationOverrides?(scopes: string[]): Promise<LocationOverride[]>;
   presenceProfiles?(ids: string[]): Promise<UserIdentity[]>;
   geographyUsers?(overview?: boolean): Promise<MapUser[]>;
-  read<T>(fn: (state: DatabaseState) => T | Promise<T>): Promise<T>;
+  read<T>(fn: ReadOperation<T>): Promise<T>;
   write<T>(fn: WriteOperation<T>): Promise<T>;
   write(change: LikeChange): Promise<LikeSummary>;
   likeSummaries(ids: string[], viewer: string): Promise<Map<string, LikeSummary>>;
@@ -99,7 +106,11 @@ export class MemoryRepository implements Repository {
       }
     }
   }
-  async read<T>(fn: (state: DatabaseState) => T | Promise<T>): Promise<T> { await this.queue; return fn(structuredClone(this.state)); }
+  async read<T>(fn: ReadOperation<T>): Promise<T> {
+    await this.queue;
+    const likes = this.entityLikes;
+    return fn(structuredClone(this.state), async id => likes.filter(row => row.userId === id).length);
+  }
   async authRequest(id: string) {
     await this.queue;
     return structuredClone(this.state.authRequests[id]);
@@ -126,7 +137,7 @@ export class MemoryRepository implements Repository {
       let likes = this.entityLikes;
       let result: T | LikeSummary;
       if (typeof fn === 'function') {
-        result = await fn(draft, change => pending.push(change));
+        result = await fn(draft, change => pending.push(change), async id => likes.filter(row => row.userId === id).length);
         assignPublicIds(draft);
         draft.entities.forEach(upgradeChallengeGoal);
         if (likes.length) {
@@ -584,8 +595,8 @@ export class PostgresRepository implements Repository {
     }
     return communityChanged;
   }
-  async read<T>(fn: (state: DatabaseState) => T | Promise<T>): Promise<T> {
-    return this.snapshot(async db => fn(await this.load(db)));
+  async read<T>(fn: ReadOperation<T>): Promise<T> {
+    return this.snapshot(async db => fn(await this.load(db), id => countMemberLikes(db, id)));
   }
   private async snapshot<T>(fn: (db: pg.PoolClient) => Promise<T>): Promise<T> {
     const connection = await this.pool.connect();
@@ -622,7 +633,7 @@ export class PostgresRepository implements Repository {
       const state = await this.load(connection);
       const before = originalRows(state);
       const changes: UsernameChange[] = [];
-      const result = await fn(state, change => changes.push(change));
+      const result = await fn(state, change => changes.push(change), id => countMemberLikes(connection, id));
       assignPublicIds(state);
       state.entities.forEach(upgradeChallengeGoal);
       const communityChanged = await this.save(connection, before, state);
