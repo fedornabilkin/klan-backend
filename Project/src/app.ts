@@ -18,7 +18,7 @@ import type { CommunityPage, DatabaseState, RecordUsernameChange, Repository } f
 import { challengePodiums, challengeTotals, publicIdentity, dashboardCards, dashboardTeamRanking, rankingCandidates, statistics } from './community-reads.js';
 import { compactDetail, entityCard, teamChallengeSummaries, userCard } from './resource-reads.js';
 import { excludeTeamMember, setTeamRole } from './team-members.js';
-import { activeTeamMembers, publicActivity } from './domain.js';
+import { teamMembership, activeTeamMembers, publicActivity } from './domain.js';
 import { pageResponses } from './page-cache.js';
 import { userPath } from './shared/user-links.js';
 import { createAuth, type AuthDependencies } from './auth.js';
@@ -158,7 +158,7 @@ export function createApp(repo: Repository, config: Config, broadcast: Broadcast
     const data = !ids.length ? [] : repo.presenceProfiles ? await repo.presenceProfiles(ids) : await repo.read(state => {
       const members = activeTeamMembers(state.entities);
       const users = new Map(state.users.map(user => [user.id, user]));
-      return ids.flatMap(id => { const user = users.get(id); return user ? [publicIdentity(user, members.has(id), members.get(id) ?? false)] : []; });
+      return ids.flatMap(id => { const user = users.get(id); return user ? [publicIdentity(user, teamMembership(members, id))] : []; });
     });
     res.json({ data, meta:page.meta });
   });
@@ -175,7 +175,7 @@ export function createApp(repo: Repository, config: Config, broadcast: Broadcast
     await sendPage(req, res, unfiltered ? 'geography' : undefined, async () => {
       const users = repo.geographyUsers ? await repo.geographyUsers(unfiltered) : await repo.read(state => {
         const members = activeTeamMembers(state.entities);
-        return state.users.map(user => ({...user, hasActiveTeam:members.has(user.id), isTeamLeader:members.get(user.id) ?? false}));
+        return state.users.map(user => ({...user, ...teamMembership(members, user.id)}));
       });
       const cities = new Map<string, { id: string; city: string; country: string; lat: number; lng: number; count: number; users: UserIdentity[] }>();
       for (const user of filtered(users, params)) {
@@ -186,7 +186,7 @@ export function createApp(repo: Repository, config: Config, broadcast: Broadcast
         const key = `${country}:${city}`.toLocaleLowerCase('ru');
         const point = cities.get(key) ?? { id: key, city, country, lat, lng, count: 0, users: [] };
         point.count++;
-        if (point.users.length < 5) point.users.push({ id: user.id, publicId: user.publicId ?? undefined, name: user.name, firstName:user.firstName, lastName:user.lastName, callsign:user.callsign, hasActiveTeam:user.hasActiveTeam, isTeamLeader:user.isTeamLeader, initials: user.initials, color: user.color });
+        if (point.users.length < 5) point.users.push({ id: user.id, publicId: user.publicId ?? undefined, name: user.name, firstName:user.firstName, lastName:user.lastName, callsign:user.callsign, hasActiveTeam:user.hasActiveTeam, isTeamLeader:user.isTeamLeader, teamPosition:user.teamPosition, initials: user.initials, color: user.color });
         cities.set(key, point);
       }
       return [...cities.values()];
@@ -220,7 +220,7 @@ export function createApp(repo: Repository, config: Config, broadcast: Broadcast
       const state = visibleState(raw, req.user!);
       const members = activeTeamMembers(state.entities);
       const podiums = challengePodiums(state.entities.filter(e => e.type === 'challenges'),
-        state.users.map(user => publicIdentity(user, members.has(user.id), members.get(user.id) ?? false)), state.entities.filter(e => e.type === 'teams' && e.status !== 'draft'),
+        state.users.map(user => publicIdentity(user, teamMembership(members, user.id))), state.entities.filter(e => e.type === 'teams' && e.status !== 'draft'),
         challengeTotals(state.entities));
       return statistics(state.users.map(u => ({ city: u.location.city, tags: u.tags, achievements: u.achievements })),
         state.entities.filter(e => e.type === 'teams').map(e => ({ id: e.id, publicId: e.publicId, title: e.title, count: e.participants.length })),
@@ -396,7 +396,7 @@ export function createApp(repo: Repository, config: Config, broadcast: Broadcast
       const entity = getEntity(state,collection,id);
       if (!compact) return hydrateEntity(state,entity);
       const members = activeTeamMembers(state.entities);
-      const users = new Map(state.users.map(user => [user.id,{...user,hasActiveTeam:members.has(user.id), isTeamLeader:members.get(user.id) ?? false}]));
+      const users = new Map(state.users.map(user => [user.id,{...user,...teamMembership(members, user.id)}]));
       if (collection === 'teams') Object.assign(entity, teamChallengeSummaries(state.entities, entity.id));
       return compactDetail(entity,users,new Map(state.entities.filter(t => t.type === 'teams')
         .map(t => [t.id,{id:t.id,publicId:t.publicId,title:t.title}])));

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Activity, Entity, User } from './shared/contracts.js';
 import type { AnalyticsChallenge, AnalyticsCount, AnalyticsMember, AnalyticsMembers, AnalyticsParticipation, AnalyticsRange, CommunityAnalytics, MemberAnalytics } from './shared/analytics.js';
 import type { DatabaseState, Repository } from './repository.js';
-import { activeTeamMembers, getUser, paginate, publicActivity } from './domain.js';
+import { teamMembership, activeTeamMembers, getUser, paginate, publicActivity } from './domain.js';
 import { HttpError } from './errors.js';
 import { requireCapability } from './access.js';
 
@@ -100,7 +100,7 @@ function memberRow(index: ReturnType<typeof memberIndex>, user: User, range: Ana
   const period = ownActivities.filter(activity => inRange(activity.createdAt, range));
   const { id, publicId, name, firstName, lastName, callsign, initials, color, role, joinedAt, location } = user;
   return {
-    user: { hasActiveTeam:index.activeMembers.has(id), isTeamLeader:index.activeMembers.get(id) ?? false, id, publicId, name, firstName, lastName, callsign, initials, color, role, joinedAt, location },
+    user: { ...teamMembership(index.activeMembers, id), id, publicId, name, firstName, lastName, callsign, initials, color, role, joinedAt, location },
     period: {
       actions: period.length,
       activeDays: new Set(period.map(activity => utcDay(activity.createdAt))).size,

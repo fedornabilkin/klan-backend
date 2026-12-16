@@ -6,7 +6,7 @@ import { profileEntryText } from './shared/profile-entries.js';
 import { publicIdentity } from './activity-view.js';
 export { publicIdentity } from './activity-view.js';
 
-export type MapUser = SearchUser & Pick<User, 'publicId' | 'initials' | 'color' | 'firstName' | 'lastName' | 'hasActiveTeam' | 'isTeamLeader'>;
+export type MapUser = SearchUser & Pick<User, 'publicId' | 'initials' | 'color' | 'firstName' | 'lastName' | 'hasActiveTeam' | 'isTeamLeader' | 'teamPosition'>;
 type StatisticsUser = Pick<User, 'tags' | 'achievements'> & { city: string };
 
 export function rankingCandidates(entities: Entity[], now: Date) {
@@ -82,7 +82,7 @@ export function challengePodiums(challenges: ChallengeInfo[], users: UserIdentit
       if (team) podium.teams.push({ team: { id, publicId:team.publicId, title:team.title }, score });
     } else {
       const user = byUser.get(id);
-      if (user) podium.people.push({ user:publicIdentity(user, !!user.hasActiveTeam), score });
+      if (user) podium.people.push({ user:publicIdentity(user), score });
     }
   }
   for (const podium of podiums.values()) {

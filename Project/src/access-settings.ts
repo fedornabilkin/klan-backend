@@ -6,7 +6,7 @@ import type { DatabaseState, Repository } from './repository.js';
 import type { AuthDependencies } from './auth.js';
 import { HttpError } from './errors.js';
 import { publicIdentity } from './community-reads.js';
-import { activeTeamMembers } from './domain.js';
+import { teamMembership, activeTeamMembers } from './domain.js';
 
 const chatId = z.string().regex(/^-[1-9]\d{0,15}$/).refine(id => Number.isSafeInteger(Number(id)));
 const group = z.object({ id: chatId, title: z.string().trim().min(1).max(128) });
@@ -22,7 +22,7 @@ function settingsView(state: DatabaseState, config: Config) {
   const policy = state.accessSettings.site;
   const ids = new Set(policy?.adminIds);
   const active = activeTeamMembers(state.entities);
-  const admins = state.users.filter(user => ids.has(user.id)).map(user => publicIdentity(user, active.has(user.id), active.get(user.id) ?? false));
+  const admins = state.users.filter(user => ids.has(user.id)).map(user => publicIdentity(user, teamMembership(active, user.id)));
   const groups = policy?.groups ?? (config.telegramGroupMembershipRequired !== false ? config.telegramGroups.map(id => ({id, title:id})) : []);
   return { revision: policy?.revision ?? null, membersOnly: policy?.membersOnly ?? config.telegramGroupMembershipRequired !== false, admins, groups };
 }

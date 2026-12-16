@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { accessForLevel } from './access.js';
 import { MemoryRepository } from './repository.js';
+import { hydrateUser, publicActivity } from './domain.js';
 import { createSeed } from './seed.js';
 import { excludeTeamMember, setTeamRole } from './team-members.js';
 import { teamChallengeSummaries } from './resource-reads.js';
@@ -62,4 +63,37 @@ test('removal requires a comment, records the administrator and preserves histor
   assert.deepEqual(current().map(h => [h.score,h.members,h.personalTarget,h.target]), [[17,2,1000,2000]]);
   challenge.schedule = {start:'2099-01-01',end:'2099-02-01'}; assert.equal(current().length,0);
   challenge.schedule = {start:'2011-12-01',end:'2012-01-01'}; challenge.results = []; assert.equal(history()[0]!.score,0);
+});
+
+test('deputies follow appointment order, close gaps and ignore archived roles', () => {
+  const state = createSeed(), admin = state.users[0]!;
+  const team = state.entities.find(e => e.id === 'team-1')!;
+  const [a, b, c, d] = team.participants;
+  const set = (id: string, role: string) => setTeamRole(state, team.id, id, {role}, admin);
+  const positions = () => team.participants.slice(0,4).map(p => hydrateUser(state, p.user).teamPosition);
+  set(a!.user.id,'captain');
+  set(d!.user.id,'deputy');
+  set(c!.user.id,'deputy');
+  set(d!.user.id,'deputy');
+  set(b!.user.id,'deputy');
+  assert.deepEqual(positions(), ['captain','deputy','secondDeputy','firstDeputy']);
+  set(d!.user.id,'captain');
+  assert.deepEqual(positions(), [null,'secondDeputy','firstDeputy','captain']);
+  const event = {...state.activities[0]!, actor:b!.user, target:{path:'/users/'+c!.user.id,title:'Профиль'}};
+  assert.equal(publicActivity(state,event).actor.teamPosition,'secondDeputy');
+  assert.equal(publicActivity(state,event).target?.user?.teamPosition,'firstDeputy');
+  set(c!.user.id,'member');
+  set(c!.user.id,'deputy');
+  assert.deepEqual(positions(), [null,'firstDeputy','secondDeputy','captain']);
+  team.status = 'archived';
+  assert.deepEqual(positions(), [null,null,null,null]);
+});
+
+test('legacy deputies retain roster order ahead of later appointments', () => {
+  const state = createSeed(), admin = state.users[0]!;
+  const team = state.entities.find(e => e.id === 'team-1')!;
+  team.participants[1]!.teamRole = team.participants[2]!.teamRole = 'deputy';
+  setTeamRole(state, team.id, admin.id, {role:'deputy'}, admin);
+  assert.deepEqual(team.participants.slice(0,3).map(p => hydrateUser(state,p.user).teamPosition),
+    ['deputy','firstDeputy','secondDeputy']);
 });

@@ -22,7 +22,7 @@ export async function analyticsState(db: PoolClient, member?: string) {
     return row.data;
   });
   state.entities = (await db.query(`SELECT id,kind AS type,p."publicId",p.title,p.status,p.schedule,p.goal,
-    ARRAY(SELECT jsonb_build_object('user',r->'user','teamRole',r->'teamRole') FROM jsonb_array_elements(p.participants) r) AS participants,
+    ARRAY(SELECT jsonb_build_object('user',r->'user','teamRole',r->'teamRole','deputyOrder',r->'deputyOrder') FROM jsonb_array_elements(p.participants) r) AS participants,
     coalesce(p.readers,'[]') AS readers,
     ARRAY(SELECT jsonb_build_object('user',r->'user','date',r->'date','value',r->'value') FROM jsonb_array_elements(p.results) r
       ${member ? "WHERE r#>>'{user,id}'=$1" : ''}) AS results

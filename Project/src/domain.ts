@@ -3,7 +3,7 @@ import { challengeDay } from './shared/challenge-dates.js';
 import { assignPublicIds } from './user-ids.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { Activity, Entity, Resource, User } from './shared/contracts.js';
+import type { Activity, Entity, Resource, TeamPosition, User } from './shared/contracts.js';
 import { parseTagFilter } from './shared/tag-names.js';
 import { isCalendarDate, normalizeProfileEntries, profileEntryText } from './shared/profile-entries.js';
 import { formatProfileName, latestProfileDate, normalizeTelegramUsername, usernameKey } from './shared/profile-identity.js';
@@ -110,9 +110,7 @@ export function profileWithMemberships(user: User, activeTeams: NonNullable<User
 export function hydrateUser(state: DatabaseState, user: User): User {
   const teams = state.entities.filter(team => team.type === 'teams' && team.status === 'active' && team.participants.some(participant => participant.user.id === user.id))
     .map(team => ({ id: team.id, ...(team.publicId && { publicId: team.publicId }), title: team.title, description: team.description, memberCount: new Set(team.participants.map(participant => participant.user.id)).size }));
-  const isTeamLeader = state.entities.some(team => team.type === 'teams' && team.status === 'active'
-    && team.participants.some(p => p.user.id === user.id && (p.teamRole === 'captain' || p.teamRole === 'deputy')));
-  return profileWithMemberships({ ...user, isTeamLeader }, teams, {
+  return profileWithMemberships({ ...user, ...teamMembership(activeTeamMembers(state.entities), user.id) }, teams, {
     events: state.entities.filter(e => e.type === 'events' && e.participants.some(p => p.user.id === user.id)).length,
     challenges: state.entities.filter(e => e.type === 'challenges' && e.participants.some(p => p.user.id === user.id)).length,
     books: state.entities.filter(e => e.type === 'books' && e.readers?.some(reader => reader.id === user.id)).length,
@@ -161,19 +159,27 @@ export function visibleState(state: DatabaseState, actor: User): DatabaseState {
   return { ...state, entities: state.entities.filter(entity => entity.status !== 'draft'), activities: state.activities.filter(activity => !activity.target || !draftPaths.has(activity.target.path)) };
 }
 export function activeTeamMembers(entities: Entity[]) {
-  const members = new Map<string, boolean>();
+  const members = new Map<string, TeamPosition | 'member'>();
   for (const team of entities) {
     if (team.type !== 'teams' || team.status !== 'active') continue;
-    for (const {user, teamRole} of team.participants) {
-      members.set(user.id, members.get(user.id) || teamRole === 'captain' || teamRole === 'deputy');
-    }
+    for (const {user, teamRole} of team.participants) members.set(user.id, teamRole ?? 'member');
+    const deputies = team.participants.filter(p => p.teamRole === 'deputy')
+      .sort((a,b) => (a.deputyOrder ?? 0) - (b.deputyOrder ?? 0));
+    if (deputies[0]) members.set(deputies[0].user.id, 'firstDeputy');
+    if (deputies[1]) members.set(deputies[1].user.id, 'secondDeputy');
   }
   return members;
 }
 
+export function teamMembership(members: ReturnType<typeof activeTeamMembers>, id: string) {
+  const role = members.get(id);
+  const teamPosition = role && role !== 'member' ? role : null;
+  return { hasActiveTeam: !!role, isTeamLeader: !!teamPosition, teamPosition };
+}
+
 function activityIdentity(state: DatabaseState, user: Activity['actor'] | User) {
   const members = activeTeamMembers(state.entities);
-  return publicIdentity(user, members.has(user.id), members.get(user.id) ?? false);
+  return publicIdentity(user, teamMembership(members, user.id));
 }
 export function publicActivity(state: DatabaseState, snapshot: Activity): Activity {
   const activity = activityView(snapshot);

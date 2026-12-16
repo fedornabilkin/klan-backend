@@ -7,6 +7,7 @@ export interface ProfileEntry { id: string; text: string; date: string | null }
 /** Old stored profiles and version-1 exports may still contain plain strings. */
 export type ProfileEntryInput = string | ProfileEntry;
 export interface ProfileTeamSummary { id: string; publicId?: number; title: string; description: string; memberCount: number }
+export type TeamPosition = 'captain' | 'firstDeputy' | 'secondDeputy' | 'deputy';
 export interface User {
   id: string; name: string; username?: string; role: 'admin' | 'member';
   firstName?: string; lastName?: string; middleName?: string; birthDate?: string | null;
@@ -14,6 +15,7 @@ export interface User {
   callsign?: string;
   hasActiveTeam?: boolean;
   isTeamLeader?: boolean;
+  teamPosition?: TeamPosition | null;
   /** Returned only in the administrator's member list. */
   telegramLinked?: boolean;
   activeTeams?: ProfileTeamSummary[];
@@ -30,7 +32,7 @@ export interface TeamChallengeSummary {
   id: string; publicId?: number; title: string; score: number; target: number | null; unit: string;
 }
 export type EventOrganizer = { userId: string } | { name: string };
-export interface Participation { user: User; teamRole?: TeamRole; team?: { id: string; publicId?: number; title: string }; items?: Item[]; comment?: string; target?: number }
+export interface Participation { user: User; teamRole?: TeamRole; deputyOrder?: number; team?: { id: string; publicId?: number; title: string }; items?: Item[]; comment?: string; target?: number }
 export interface ChallengeResult { user: User; date: string; value: number; team?: { id: string; publicId?: number; title: string } }
 /** Imported values without a confirmed date are excluded from all result totals. */
 export interface ChallengePendingResult { user: User; value: number; team?: { id: string; publicId?: number; title: string }; sourceCell: string; reason: string }
@@ -51,7 +53,7 @@ export interface Entity {
   pendingResults?: ChallengePendingResult[];
   readers?: User[]; capacity?: number | null; organizer?: EventOrganizer | null; organizerUser?: User;
 }
-export type UserIdentity = Pick<User, 'id' | 'publicId' | 'name' | 'firstName' | 'lastName' | 'callsign' | 'initials' | 'color' | 'hasActiveTeam' | 'isTeamLeader'>;
+export type UserIdentity = Pick<User, 'id' | 'publicId' | 'name' | 'firstName' | 'lastName' | 'callsign' | 'initials' | 'color' | 'hasActiveTeam' | 'isTeamLeader' | 'teamPosition'>;
 export interface Activity { id: string; actor: UserIdentity & Pick<User, 'role'>; action: string; target?: { title: string; path: string; user?: UserIdentity }; createdAt: string }
 export interface ListMeta { page: number; limit: number; total: number; pages: number }
 export interface ListResponse<T> { data: T[]; meta: ListMeta }

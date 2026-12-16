@@ -18,7 +18,7 @@ export function entityCard(entity: Entity) {
 
 export function userCard(user: User, showAccess = false, telegramLinked?: boolean) {
   const { id, publicId, role, name, firstName, lastName, callsign, initials, color, bio, location, tags } = user;
-  return { id, publicId, role, name, firstName, lastName, callsign, hasActiveTeam: user.hasActiveTeam ?? !!user.activeTeams?.length, isTeamLeader: user.isTeamLeader,
+  return { id, publicId, role, name, firstName, lastName, callsign, hasActiveTeam: user.hasActiveTeam ?? !!user.activeTeams?.length, isTeamLeader: user.isTeamLeader, teamPosition: user.teamPosition,
     initials, color, bio, location, tags, ...(showAccess && user.access && { access:user.access }),
     ...(telegramLinked !== undefined && { telegramLinked }), stats: { events: user.stats.events } };
 }
@@ -27,9 +27,25 @@ export function userCard(user: User, showAccess = false, telegramLinked?: boolea
 const activeTeamUserIds = `SELECT member#>>'{user,id}' FROM klan_entities team,
   jsonb_array_elements(team.detail->'participants') member WHERE team.kind='teams' AND team.card->>'status'='active'`;
 
-export const activeTeamLeaderIds = activeTeamUserIds + " AND member->>'teamRole' IN ('captain','deputy')";
+const activeTeamLeaderIds = activeTeamUserIds + " AND member->>'teamRole' IN ('captain','deputy')";
+// Evaluate the small leader directory once per query, independently of page size.
+// As in activeTeamMembers, deputies appointed before ordering was tracked come first.
+const teamPositions = `(SELECT jsonb_object_agg(uid, CASE
+    WHEN role='captain' THEN 'captain' WHEN rank=1 THEN 'firstDeputy'
+    WHEN rank=2 THEN 'secondDeputy' ELSE 'deputy' END)
+  FROM (SELECT member#>>'{user,id}' AS uid, member->>'teamRole' AS role,
+    row_number() OVER (PARTITION BY team.id, member->>'teamRole'
+      ORDER BY coalesce((member->>'deputyOrder')::bigint,0), pos) AS rank
+    FROM klan_entities team, jsonb_array_elements(team.detail->'participants') WITH ORDINALITY AS roster(member,pos)
+    WHERE team.kind='teams' AND team.card->>'status'='active'
+      AND member->>'teamRole' IN ('captain','deputy') AND member#>>'{user,id}' IS NOT NULL) leaders)`;
+
+export function leadershipJson(id: 'u.id' | 'id' | 'actor.id' | 'target_user.id') {
+  return `jsonb_build_object('isTeamLeader', ${id} IN (${activeTeamLeaderIds}), 'teamPosition', ${teamPositions}->>${id})`;
+}
 export function membershipColumns(id: 'u.id' | 'id') {
-  return `${id} IN (${activeTeamUserIds}) AS "hasActiveTeam", ${id} IN (${activeTeamLeaderIds}) AS "isTeamLeader"`;
+  return `${id} IN (${activeTeamUserIds}) AS "hasActiveTeam", ${id} IN (${activeTeamLeaderIds}) AS "isTeamLeader",
+    ${teamPositions}->>${id} AS "teamPosition"`;
 }
 
 export const entityCardSelect = 'SELECT e.id,e.card FROM klan_entities e';
@@ -37,7 +53,7 @@ export const entityCardSelect = 'SELECT e.id,e.card FROM klan_entities e';
 type Page = Pick<Query, 'page' | 'limit'>;
 const meta = (q: Page, total: number) => ({ page: q.page, limit: q.limit, total, pages: Math.max(1, Math.ceil(total / q.limit)) });
 const publicProfile = `(data - ARRAY['historicalImport','communityImport','importProvenance'])
-  || jsonb_build_object('isTeamLeader', id IN (${activeTeamLeaderIds}))`;
+  || ${leadershipJson('id')}`;
 const visible = (drafts: boolean) => drafts ? 'TRUE' : "card->>'status' IS DISTINCT FROM 'draft'";
 
 async function memberships(db: PoolClient, users: User[], drafts: boolean, cards: boolean) {
@@ -67,8 +83,8 @@ export function compactDetail(entity: Entity, users: Map<string, User>, teams: M
     for (const team of teams.values()) teamRefs.set(team.id, {index:teamRefs.size,team});
   }
   function displayUser(u: User) {
-    const { id, publicId, name, initials, color, role, username, firstName, lastName, callsign, hasActiveTeam, isTeamLeader, location } = u;
-    return { id, publicId, name, initials, color, role, username, firstName, lastName, callsign, hasActiveTeam, isTeamLeader, location };
+    const { id, publicId, name, initials, color, role, username, firstName, lastName, callsign, hasActiveTeam, isTeamLeader, teamPosition, location } = u;
+    return { id, publicId, name, initials, color, role, username, firstName, lastName, callsign, hasActiveTeam, isTeamLeader, teamPosition, location };
   }
   function person(u: User) {
     let ref = people.get(u.id);
@@ -265,7 +281,7 @@ export async function readList(db: PoolClient, resource: Resource, q: Query, dra
 export const activityTargetUserJoin = " LEFT JOIN klan_users target_user ON split_part(a.data#>>'{target,path}','/',2)='users' AND (target_user.id=split_part(a.data#>>'{target,path}','/',3) OR target_user.data->>'publicId'=split_part(a.data#>>'{target,path}','/',3))";
 export function activityIdentitySql(alias: 'actor' | 'target_user') {
   return `(SELECT jsonb_strip_nulls(to_jsonb(identity) || jsonb_build_object('id',${alias}.id,
-    'hasActiveTeam',${alias}.id IN (${activeTeamUserIds}), 'isTeamLeader',${alias}.id IN (${activeTeamLeaderIds})))
+    'hasActiveTeam',${alias}.id IN (${activeTeamUserIds})) || ${leadershipJson(`${alias}.id`)} )
     FROM jsonb_to_record(${alias}.data) identity("publicId" float8,name text,"firstName" text,"lastName" text,callsign text,initials text,color text)
     WHERE ${alias}.id IS NOT NULL)`;
 }

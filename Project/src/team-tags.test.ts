@@ -78,10 +78,20 @@ test('PostgreSQL migrates legacy teams once and refreshes searchable cards and l
     assert.equal(page.meta.total,1);
     assert.equal(page.data[0]?.category,'');
     assert.equal(page.data[0]?.tags[0].name,shared.name);
-    await repo.write(s => setTeamRole(s,team.id,member.id,{role:'deputy'},admin));
-    assert.equal((await repo.presenceProfiles([member.id]))[0]?.isTeamLeader,true);
+    const first = team.participants[2]!.user;
+    await repo.write(s => {
+      setTeamRole(s,team.id,admin.id,{role:'captain'},admin);
+      setTeamRole(s,team.id,first.id,{role:'deputy'},admin);
+      setTeamRole(s,team.id,member.id,{role:'deputy'},admin);
+    });
+    const leaders = () => repo.presenceProfiles([admin.id, member.id, first.id]);
+    assert.deepEqual((await leaders()).map(p => p.teamPosition), ['captain','secondDeputy','firstDeputy']);
+    const profile = await repo.detail('users',member.id,true,false);
+    assert.ok('teamPosition' in profile && profile.teamPosition === 'secondDeputy');
     const detail = await repo.detail('teams',team.id,true,true);
-    assert.ok('people' in detail && detail.people.some(u => u.id === member.id && u.isTeamLeader));
+    assert.ok('people' in detail && detail.people.some(u => u.id === member.id && u.isTeamLeader && u.teamPosition === 'secondDeputy'));
+    await repo.write(s => setTeamRole(s,team.id,first.id,{role:'member'},admin));
+    assert.deepEqual((await leaders()).map(p => p.teamPosition), ['captain','firstDeputy',null]);
     await repo.write(s => { s.users.find(u => u.id === admin.id)!.tags=[]; });
     assert.equal((await cards(rare.name)).meta.total,0);
     await repo.write(s => leaveEntity(s,'teams',team.id,member));

@@ -26,6 +26,10 @@ export function setTeamRole(state: DatabaseState, teamId: string, userId: string
   if (role === 'captain') {
     for (const other of team.participants) if (other.teamRole === 'captain') delete other.teamRole;
   }
+  if (role === 'deputy' && member.teamRole !== 'deputy') {
+    // Older deputies have no sequence number and retain their original roster order.
+    member.deputyOrder = 1 + team.participants.reduce((last, p) => Math.max(last, p.deputyOrder ?? 0), 0);
+  } else if (role !== 'deputy') delete member.deputyOrder;
   if (role === 'member') delete member.teamRole;
   else member.teamRole = role;
   return { id: team.id, title: team.title, type: team.type };

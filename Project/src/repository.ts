@@ -8,7 +8,7 @@ import { isDeploymentAdmin, reconcileDeploymentAdmins } from './deployment-admin
 import { refreshTeamTags, teamTags } from './team-tags.js';
 import { cardProjection, readProjections } from './read-projections.js';
 import { starterBooks } from './starter-books.js';
-import { activeTeamLeaderIds, membershipColumns, entityCardSelect, readList, readDetail, readActivity } from './resource-reads.js';
+import { leadershipJson, membershipColumns, entityCardSelect, readList, readDetail, readActivity } from './resource-reads.js';
 import type { Query } from './domain.js';
 import type { AdminMemberList } from './admin-member-filters.js';
 import type { LikeSummary, ListResponse, Resource } from './shared/contracts.js';
@@ -423,7 +423,7 @@ export class PostgresRepository implements Repository {
   private async sessionRows(keys: string[], at: number, withProfile: boolean) {
     const result = await this.pool.query(`
       SELECT s.id, ${sessionDeadlineSql} AS expires, CASE WHEN $3 THEN (u.data - ARRAY['communityImport','historicalImport','importProvenance'])
-        || jsonb_build_object('isTeamLeader', u.id IN (${activeTeamLeaderIds}))
+        || ${leadershipJson('u.id')}
         ELSE jsonb_build_object('id',u.id,'role',u.data->'role','access',u.data->'access') END AS profile, s.data->>'source' AS source,
         (SELECT id FROM klan_auth WHERE kind = 'telegramUsers' AND data = to_jsonb(u.id) LIMIT 1) AS telegram,
         (SELECT jsonb_object_agg(id,data) FROM klan_auth WHERE kind='managedAdmins') AS bindings,
