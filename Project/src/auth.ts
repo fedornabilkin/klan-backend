@@ -41,6 +41,7 @@ function formatTime(timestamp: string | number): string {
 export interface AuthDependencies {
   now?: () => number;
   botUsername?: () => string | undefined;
+  botId?: () => number | undefined;
   telegramRequest?: <T>(method: TelegramMethod, payload: object) => Promise<T>;
 }
 

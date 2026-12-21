@@ -24,9 +24,11 @@ test('catalog and analytics HTTP routes enforce group capabilities and preserve 
     }
   });
   const { app } = createApp(repo, config, undefined, {
+    botId: () => 99000,
     async telegramRequest<T>(method: string, payload: object) {
       if (method === 'getChat') return {id:-10088, type:'channel', title:'Новости Клана'} as T;
       const { chat_id, user_id } = payload as { chat_id: string; user_id: number };
+      if (user_id === 99000 && chat_id === '-10088') return { status:'administrator' } as T;
       const group = ({ '1': '-1003', '2': '-1001', '3': '-1002' } as Record<string, string>)[String(user_id)];
       return { status: chat_id === group ? 'member' : 'left' } as T;
     },

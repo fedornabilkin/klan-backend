@@ -22,8 +22,8 @@ export function createBotChannel(now = Date.now) {
   let active: { bot: BotIdentity; expiresAt: number } | undefined;
   let poll: AbortController | undefined;
 
-  function botUsername() {
-    return active && active.expiresAt > now() ? active.bot.username : undefined;
+  function activeBot() {
+    return active && active.expiresAt > now() ? active.bot : undefined;
   }
 
   async function next(bot: BotIdentity, signal: AbortSignal): Promise<TelegramCommand[]> {
@@ -60,7 +60,7 @@ export function createBotChannel(now = Date.now) {
   }
 
   async function telegramRequest<T>(method: TelegramMethod, payload: object): Promise<T> {
-    if (!botUsername() || pending.size >= 256) throw new Error('Bot unavailable');
+    if (!activeBot() || pending.size >= 256) throw new Error('Bot unavailable');
     const id = randomUUID();
     return new Promise<T>((resolve, reject) => {
       const complete = (result: CommandResult) => {
@@ -75,7 +75,7 @@ export function createBotChannel(now = Date.now) {
     });
   }
 
-  return { botUsername, telegramRequest, next, complete };
+  return { botUsername: () => activeBot()?.username, botId: () => activeBot()?.id, telegramRequest, next, complete };
 }
 
 export type BotChannel = ReturnType<typeof createBotChannel>;
